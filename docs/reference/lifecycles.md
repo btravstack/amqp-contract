@@ -17,6 +17,7 @@ stateDiagram-v2
   connecting --> ready: channel connected
   ready --> channel_lost: broker closed the channel, connection still up
   channel_lost --> ready: the client reconnected the connection
+  channel_lost --> channel_lost: the new channel was closed before it connected
   channel_lost --> closed: close()
   connecting --> setup_failed: broker refused the topology
   ready --> closed: close()

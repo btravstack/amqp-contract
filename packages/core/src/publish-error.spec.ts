@@ -161,4 +161,37 @@ describe("AmqpClient publish failures", () => {
     expect(wrapper().publish).not.toHaveBeenCalled();
     expect(wrapper().sendToQueue).not.toHaveBeenCalled();
   });
+
+  // amqplib encodes a headers table into a 64 KiB buffer and throws past it —
+  // inside the wrapper's publish loop, which never sends the message and
+  // reports it `publishTimeoutMs` later as a timeout.
+  it("INVARIANT: headers amqplib cannot encode are Err(PublishError headers-too-large) at once", async () => {
+    const client = new AmqpClient(contract, { urls: ["amqp://localhost"] });
+    wrapper().publish.mockClear();
+
+    const tooLarge = await client.publish(target, {}, { headers: { big: "a".repeat(65_530) } });
+    // 8,000 booleans encode to 16 KiB (two bytes each): they must still pass.
+    const fits = await client.publish(target, {}, { headers: { flags: Array(8_000).fill(true) } });
+
+    expect(tooLarge).toBeErrWith(
+      expect.objectContaining({ constructor: PublishError, reason: "headers-too-large" }),
+    );
+    expect(fits).toBeOk();
+    expect(wrapper().publish).toHaveBeenCalledTimes(1);
+    void client.close();
+  });
+
+  it("a per-publish timeoutMs reaches the channel, never above publishTimeoutMs, and is not sent as an AMQP property", async () => {
+    const client = new AmqpClient(contract, { urls: ["amqp://localhost"], publishTimeoutMs: 500 });
+    wrapper().publish.mockClear();
+
+    await client.publish(target, {}, { timeoutMs: 100 });
+    await client.publish(target, {}, { timeoutMs: 60_000 });
+
+    expect(wrapper().publish.mock.calls.map((call) => call[3] as unknown)).toEqual([
+      { timeout: 100 },
+      { timeout: 500 },
+    ]);
+    void client.close();
+  });
 });

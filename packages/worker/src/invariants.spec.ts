@@ -8,9 +8,9 @@
  */
 import { defineMessage, defineQueue } from "@amqp-contract/contract";
 import { deriveTtlBackoffInfrastructure } from "@amqp-contract/contract/internal";
-import type { AmqpClient } from "@amqp-contract/core";
+import { type AmqpClient, PublishError } from "@amqp-contract/core";
 import type { ConsumeMessage } from "amqplib";
-import { OkAsync } from "unthrown";
+import { ErrAsync, OkAsync } from "unthrown";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -299,11 +299,14 @@ describe("invariants: handler-error routing", () => {
     expect(isHandlerError(new OtherCopy("permanent"))).toBe(true);
   });
 
-  // amqplib encodes a headers table into a 64 KiB buffer and throws past it,
-  // inside amqp-connection-manager's publish loop: the copy is never sent and
-  // is reported, 30 seconds later, as a timeout — which requeues the original.
+  // amqplib cannot encode more than 64 KiB of headers. Core refuses such a
+  // publish (`headers-too-large`); requeueing the original, as for a timeout,
+  // would loop forever: it comes back with the same headers.
   it("INVARIANT: headers too large to carry the retry headers dead-letter the message instead of looping", async () => {
     const { client, publish, nack } = mockClient();
+    publish.mockReturnValueOnce(
+      ErrAsync(new PublishError({ reason: "headers-too-large", target: "orders" })) as never,
+    );
     const consumer = {
       queue: defineQueue("orders", { retry: { mode: "ttl-backoff", maxRetries: 3 } }),
       message,
@@ -317,7 +320,7 @@ describe("invariants: handler-error routing", () => {
       consumer,
     ).get();
 
-    expect(publish).not.toHaveBeenCalled();
+    expect(publish).toHaveBeenCalledTimes(1);
     expect(nack).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ requeue: false }),

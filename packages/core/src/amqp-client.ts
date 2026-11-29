@@ -267,14 +267,51 @@ export type ConsumeCallback = (msg: ConsumeMessage) => void | Promise<void>;
  * Named `AmqpPublishOptions` (not `PublishOptions`) so it never collides with
  * the user-facing `PublishOptions` of `@amqp-contract/client`.
  *
- * Currently a re-export of amqplib's `Options.Publish`. A previous version of
- * this type also exposed a `timeout` field, but that field never had a
- * meaningful AMQP-level effect in this codebase and has been removed to avoid
- * suggesting behaviour we do not provide. (`amqp-connection-manager`'s own
- * `publishTimeout` channel option is unrelated and is configured at channel
- * creation, not per-publish.)
+ * amqplib's `Options.Publish`, plus `timeoutMs`.
  */
-export type AmqpPublishOptions = Options.Publish;
+export type AmqpPublishOptions = Options.Publish & {
+  /**
+   * Give up on this publish after this long, when that is sooner than the
+   * client's `publishTimeoutMs`. A publish still buffered then (the broker is
+   * unreachable) is dropped, never sent late; the answer is
+   * `Err(PublishError)`, reason `"timeout"`. Not an AMQP property — it is not
+   * sent to the broker.
+   */
+  timeoutMs?: number | undefined;
+};
+
+/** amqplib encodes a headers table into a buffer of this size and throws past it. */
+const MAX_ENCODED_HEADERS_BYTES = 65_536;
+
+/**
+ * The size of `value` in an AMQP field table as amqplib encodes it: a type
+ * byte, then a length prefix and the bytes for strings, buffers and
+ * containers, 1 to 8 bytes for a number by magnitude, 1 for a boolean. Exact
+ * for those; for anything else (a bigint, an explicitly typed value) 8 bytes,
+ * which is never under the real size — so headers that pass always fit.
+ */
+function encodedSize(value: unknown): number {
+  if (typeof value === "string") return 5 + Buffer.byteLength(value);
+  if (typeof value === "boolean") return 2;
+  if (value === null) return 1;
+  if (typeof value === "number") {
+    if (!Number.isInteger(value)) return 9;
+    if (value >= -0x80 && value < 0x80) return 2;
+    if (value >= -0x8000 && value < 0x8000) return 3;
+    return value >= -0x80000000 && value < 0x80000000 ? 5 : 9;
+  }
+  if (value instanceof Uint8Array) return 5 + value.byteLength;
+  if (Array.isArray(value)) {
+    return value.reduce((size: number, item) => size + encodedSize(item), 5);
+  }
+  if (typeof value === "object") {
+    return Object.entries(value).reduce(
+      (size, [key, item]) => size + 1 + Buffer.byteLength(key) + encodedSize(item),
+      5,
+    );
+  }
+  return 9;
+}
 
 /**
  * Consume options that extend amqplib's `Options.Consume` with an optional
@@ -320,8 +357,9 @@ export type AmqpConsumeOptions = Omit<Options.Consume, "prefetch"> & {
  * like "closed, and still waiting on its first setup" cannot be written down.
  *
  * ```text
- * connecting ──channel 'connect'──▶ ready ◀──channel 'connect'── channel-lost
- *     │                              │ └────broker closed the channel────▲
+ * connecting ──channel 'connect'──▶ ready ◀──channel 'connect'── channel-lost ◀─┐
+ *     │                              │ └────broker closed the channel────▲  │    │
+ *     │                                   the replacement channel closed too └────┘
  *     └──channel 'error' (setup)──▶ setup-failed
  *
  * any state but closed ──close()──▶ closed
@@ -363,7 +401,8 @@ const LIFECYCLE_MOVES: Record<Lifecycle["kind"], readonly Lifecycle["kind"][]> =
   connecting: ["ready", "setup-failed", "closed"],
   "setup-failed": ["closed"],
   ready: ["channel-lost", "closed"],
-  "channel-lost": ["ready", "closed"],
+  // To itself: the replacement channel was closed before it ever connected.
+  "channel-lost": ["ready", "channel-lost", "closed"],
   closed: [],
 };
 
@@ -410,6 +449,8 @@ export class AmqpClient {
   private readonly connectionLease: ConnectionLease;
   /** Resolved timeout in ms; `null` means "wait forever". */
   private readonly connectTimeoutMs: number | null;
+  /** The channel's publish timeout; `undefined` when disabled (`publishTimeoutMs: null`). */
+  private readonly publishTimeoutMs: number | undefined;
   private readonly logger?: Logger | undefined;
   /** See {@link Lifecycle}. Every transition is in {@link transition}. */
   private lifecycle: Lifecycle = { kind: "connecting" };
@@ -524,6 +565,7 @@ export class AmqpClient {
     } else if (channelOpts.publishTimeout === undefined) {
       channelOpts.publishTimeout = DEFAULT_PUBLISH_TIMEOUT_MS;
     }
+    this.publishTimeoutMs = channelOpts.publishTimeout;
 
     this.initialSetupFailure = new Promise<unknown>((resolve) => {
       this.announceInitialSetupFailure = resolve;
@@ -607,8 +649,14 @@ export class AmqpClient {
    */
   private onChannelClosed(): void {
     const from = this.lifecycle;
-    if (from.kind !== "ready" || !this.connection.isConnected()) return;
-    const losses = Date.now() - from.since < CHANNEL_STABLE_MS ? from.losses : 0;
+    if ((from.kind !== "ready" && from.kind !== "channel-lost") || !this.connection.isConnected()) {
+      return;
+    }
+    // A close while already lost is the replacement channel dying during its
+    // setup (a topology the broker refuses, say): the wrapper announces no
+    // 'connect' for it, so without another attempt this client stays down.
+    const losses =
+      from.kind === "channel-lost" || Date.now() - from.since < CHANNEL_STABLE_MS ? from.losses : 0;
     const delayMs = channelRecoveryDelayMs(losses);
     const recovery = setTimeout(() => {
       // Still lost, and the connection has not dropped by itself meanwhile.
@@ -787,7 +835,7 @@ export class AmqpClient {
     description: string,
     content: Buffer | unknown,
     options: AmqpPublishOptions | undefined,
-    write: (encoded: Buffer, options: AmqpPublishOptions | undefined) => Promise<boolean>,
+    write: (encoded: Buffer, options: Options.Publish & { timeout?: number }) => Promise<boolean>,
   ): AsyncResult<void, PublishError> {
     // After its close() the wrapper queues the message and never sends it:
     // the caller would wait out the publish timeout for a misleading
@@ -812,8 +860,26 @@ export class AmqpClient {
         ),
       ).toAsync();
     }
-    const headers = injectTraceContext(options?.headers);
-    const traced = headers === options?.headers ? options : { ...options, headers };
+    const { timeoutMs, ...amqpOptions } = options ?? {};
+    const headers = injectTraceContext(amqpOptions.headers);
+    // A table amqplib cannot encode throws inside the wrapper's publish loop:
+    // the message is never sent, and the caller hears of it `publishTimeoutMs`
+    // later, as a timeout — which reads as "try again". Checked on the final
+    // headers: the propagator's fields count too.
+    // (Headers nested too deep to measure are too deep to encode.)
+    const headersSize = fromSafeThrowable(() => encodedSize(headers ?? {}))();
+    if (!headersSize.isOk() || headersSize.value > MAX_ENCODED_HEADERS_BYTES) {
+      return ErrAsync(new PublishError({ reason: "headers-too-large", target: description }));
+    }
+    // The wrapper's own per-message timeout; a buffered message it expires is
+    // removed from the buffer, so it cannot be sent after the caller gave up.
+    const timeout =
+      timeoutMs === undefined ? undefined : Math.min(timeoutMs, this.publishTimeoutMs ?? timeoutMs);
+    const traced = {
+      ...amqpOptions,
+      ...(headers !== undefined && { headers }),
+      ...(timeout !== undefined && { timeout }),
+    };
     return fromSafeThrowable(() => encodeBody(content))()
       .toAsync()
       .flatMap((encoded) =>

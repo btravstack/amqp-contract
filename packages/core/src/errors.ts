@@ -94,13 +94,17 @@ export class ConnectionError extends TaggedError("@amqp-contract/ConnectionError
  *   in the wait queue, the handler runs twice.
  * - `"nacked"` — the broker refused the message (`basic.nack`).
  * - `"channel-closed"` — the channel closed before the message was confirmed.
+ * - `"headers-too-large"` — the headers (trace context included) exceed the
+ *   64 KiB amqplib can encode. Nothing was sent, and nothing ever can be: the
+ *   same message fails the same way.
  */
-export type PublishFailureReason = "timeout" | "nacked" | "channel-closed";
+export type PublishFailureReason = "timeout" | "nacked" | "channel-closed" | "headers-too-large";
 
 const PUBLISH_FAILURE_DESCRIPTIONS: Record<PublishFailureReason, string> = {
-  timeout: "timed out waiting for the broker (publishTimeoutMs)",
+  timeout: "timed out waiting for the broker (publishTimeoutMs, or the publish's own timeoutMs)",
   nacked: "the broker rejected (nacked) the message",
   "channel-closed": "the channel closed before the message was confirmed",
+  "headers-too-large": "its headers exceed the 64 KiB amqplib can encode",
 };
 
 /**
