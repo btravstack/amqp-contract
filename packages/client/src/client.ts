@@ -15,7 +15,7 @@ import {
   type ConnectionSource,
   type Logger,
   MessagingSemanticConventions,
-  type PublishError,
+  PublishError,
   RPC_ERROR_CODE_HEADER,
   RpcError,
   TechnicalError,
@@ -671,6 +671,7 @@ export class TypedAmqpClient<TContract extends ContractDefinition> {
       resolveCall(result);
     };
     // The caller's hard budget, whichever phase the call is in when it fires.
+    const deadline = Date.now() + options.timeoutMs;
     const timer = setTimeout(
       () => settle(Err(new RpcTimeoutError(rpcName, options.timeoutMs))),
       options.timeoutMs,
@@ -695,6 +696,9 @@ export class TypedAmqpClient<TContract extends ContractDefinition> {
       );
 
     const publishRequest = (validatedRequest: unknown): AsyncResult<void, PublishError> => {
+      // Validation is asynchronous: the call may have timed out or been
+      // cancelled meanwhile. Its caller is gone — and may already be retrying.
+      if (!this.pendingCalls.has(correlationId)) return OkAsync(undefined);
       // Merge `defaultPublishOptions` (persistent, priority, headers, …) with
       // the per-call options, then layer the RPC-managed fields on top so they
       // cannot be overridden. `compression` is intentionally dropped: RPCs
@@ -717,6 +721,9 @@ export class TypedAmqpClient<TContract extends ContractDefinition> {
         replyTo: DIRECT_REPLY_TO,
         correlationId,
         contentType: "application/json",
+        // A request still buffered when the budget ends (the broker is
+        // unreachable) is dropped from the buffer, never sent late.
+        timeoutMs: Math.max(1, deadline - Date.now()),
       };
       // A broker-side failure is AmqpClient's modeled PublishError already.
       // The producer span is active while core stamps the trace headers, so
@@ -744,7 +751,16 @@ export class TypedAmqpClient<TContract extends ContractDefinition> {
       )
       .flatMap((validated) => publishRequest(validated))
       .then((sent) => {
-        if (!sent.isOk()) settle(sent);
+        if (sent.isOk()) return;
+        // The request's publish timeout is the call's remaining budget, so it
+        // can fire in the same instant as `timer`: that is the call timing
+        // out, not a broker-side failure for the caller to triage.
+        const outOfBudget =
+          sent.isErr() &&
+          sent.error._tag === PublishError.tag &&
+          sent.error.reason === "timeout" &&
+          Date.now() >= deadline;
+        settle(outOfBudget ? Err(new RpcTimeoutError(rpcName, options.timeoutMs)) : sent);
       });
     return callResultAsync;
   }
