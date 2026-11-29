@@ -144,4 +144,21 @@ describe("AmqpClient publish failures", () => {
 
     void client.close();
   });
+
+  // The channel wrapper queues a publish issued after its close() and never
+  // sends it: the caller used to wait out publishTimeoutMs (30s) for a
+  // misleading "timeout" — forever with `publishTimeoutMs: null`.
+  it("a publish issued after close() is Err(PublishError channel-closed) at once, never handed to the channel", async () => {
+    const client = new AmqpClient(contract, { urls: ["amqp://localhost"] });
+    await client.close().get();
+
+    const published = await client.publish(target, { id: "1" });
+    const sent = await client.sendToQueue("replies", { id: "1" });
+
+    const closed = expect.objectContaining({ constructor: PublishError, reason: "channel-closed" });
+    expect(published).toBeErrWith(closed);
+    expect(sent).toBeErrWith(closed);
+    expect(wrapper().publish).not.toHaveBeenCalled();
+    expect(wrapper().sendToQueue).not.toHaveBeenCalled();
+  });
 });

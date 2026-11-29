@@ -73,6 +73,36 @@ describe("AmqpClient connect diagnostics", () => {
     expect(connection().listenerCount("connectFailed")).toBe(0);
   });
 
+  // Node's ERR_INVALID_URL carries the whole URL as an enumerable `input`,
+  // so a password with an unescaped `#` / `/` / `?` would be serialized into
+  // the warn log and into `ConnectionError.cause`.
+  it("never passes an unparseable URL (credentials included) to the logger or the error cause", async () => {
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const client = new AmqpClient(contract, {
+      urls: ["amqp://localhost"],
+      connectTimeoutMs: 20,
+      logger,
+    });
+    let invalid: unknown;
+    try {
+      new URL("amqp://user:sec#ret@localhost");
+    } catch (error) {
+      invalid = error;
+    }
+    connection().emit("connectFailed", { err: invalid, url: "amqp://user:sec#ret@localhost" });
+
+    const result = await client.waitForConnect();
+
+    expect(result).toBeErrWith(expect.objectContaining({ constructor: ConnectionError }));
+    const cause = result.isErr() ? result.error.cause : undefined;
+    expect(JSON.stringify([logger.warn.mock.calls, cause, (cause as Error).message])).not.toContain(
+      "sec#ret",
+    );
+    expect((cause as Error).message).toContain("Invalid AMQP URL");
+
+    await client.close();
+  });
+
   it("forgets a failure once a connect succeeds: a later outage warns again and never reports the stale cause", async () => {
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const client = new AmqpClient(contract, {
