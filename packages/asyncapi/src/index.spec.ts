@@ -2210,6 +2210,44 @@ describe("AsyncAPIGenerator", () => {
         "getOrderError.NOT_FOUND",
       ]);
       expect(danglingRefs(doc)).toEqual([]);
+      // A reply must match exactly one message: only an error carries the code.
+      expect(channels["getOrder.reply"]?.messages["getOrderResponse"]?.["headers"]).toEqual({
+        type: "object",
+        not: { required: [RPC_ERROR_CODE_HEADER] },
+      });
+      await expect(new Parser().parse(JSON.stringify(doc))).resolves.toEqual(
+        expect.objectContaining({ diagnostics: [] }),
+      );
+    });
+
+    // Message names are derived (`<operation>Response`, `<operation>Error.<code>`)
+    // and share one map: two that come out equal must not overwrite each other.
+    it("keeps every reply message when derived names collide", async () => {
+      const data = z.object({});
+      // Both of the first two are written `NOT_FOUND` in a message name.
+      const errors = { "NOT FOUND": { data }, "NOT/FOUND": { data }, NOT_FOUNDResponse: { data } };
+      const rpc = (queueName: string, withErrors: boolean) =>
+        defineRpc(defineQueue(queueName, { onPoison: "drop" }), {
+          request: defineMessage(z.object({ id: z.string() })),
+          response: defineMessage(z.object({ id: z.string() })),
+          ...(withErrors && { errors }),
+        });
+      const contract = defineContract({
+        rpcs: { lookup: rpc("rpc.lookup", true), "lookupError.NOT_FOUND": rpc("rpc.other", false) },
+      });
+
+      const doc = await new AsyncAPIGenerator().generate(
+        contract as unknown as ContractDefinition,
+        { info: { title: "RPC", version: "1.0.0" } },
+      );
+
+      const replies = Object.keys(
+        (doc.channels as Record<string, { messages?: object }>)["lookup.reply"]?.messages ?? {},
+      );
+      expect(replies).toHaveLength(4);
+      // 2 requests, 2 responses, 3 errors — none lost in the shared map.
+      expect(Object.keys(doc.components?.messages ?? {})).toHaveLength(7);
+      expect(danglingRefs(doc)).toEqual([]);
       await expect(new Parser().parse(JSON.stringify(doc))).resolves.toEqual(
         expect.objectContaining({ diagnostics: [] }),
       );
