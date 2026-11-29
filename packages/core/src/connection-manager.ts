@@ -41,11 +41,14 @@ export type ConnectionLease = {
  */
 export class ConnectionManagerSingleton {
   private static instance: ConnectionManagerSingleton;
-  private connections: Map<string, AmqpConnectionManager> = new Map();
+  /**
+   * One entry per pooled connection, with the number of leases holding it.
+   * An entry exists exactly while `leases >= 1`: the last release deletes it.
+   */
+  private pool: Map<string, { connection: AmqpConnectionManager; leases: number }> = new Map();
   /** Stable identity tokens for function-valued options (see {@link deepSort}). */
   private readonly functionIdentities = new WeakMap<object, number>();
   private nextFunctionIdentity = 1;
-  private refCounts: Map<string, number> = new Map();
 
   private constructor() {}
 
@@ -87,15 +90,15 @@ export class ConnectionManagerSingleton {
     const connectionOptions = options?.connectionOptions;
     const key = `${JSON.stringify(options?.pool ?? "default")}::${this.createConnectionKey(urls, connectionOptions)}`;
 
-    let connection = this.connections.get(key);
-    if (connection === undefined) {
-      connection = amqp.connect(urls, connectionOptions);
-      this.connections.set(key, connection);
-      this.refCounts.set(key, 0);
+    let entry = this.pool.get(key);
+    if (entry === undefined) {
+      entry = { connection: amqp.connect(urls, connectionOptions), leases: 0 };
+      this.pool.set(key, entry);
     }
-    this.refCounts.set(key, (this.refCounts.get(key) ?? 0) + 1);
+    entry.leases += 1;
 
-    const leased = connection;
+    const held = entry;
+    const leased = held.connection;
     let released = false;
     return {
       connection: leased,
@@ -104,17 +107,16 @@ export class ConnectionManagerSingleton {
         released = true;
 
         // If another acquire re-created this key after a full release cycle,
-        // the map may hold a DIFFERENT connection — only act on pool state
-        // when it still refers to the connection this lease was minted for.
-        if (this.connections.get(key) !== leased) return;
+        // the map holds a DIFFERENT entry — only act on pool state when it is
+        // still the one this lease was minted for.
+        if (this.pool.get(key) !== held) return;
 
-        const refCount = this.refCounts.get(key) ?? 0;
-        if (refCount <= 1) {
+        held.leases -= 1;
+        if (held.leases === 0) {
           // Last lease: remove from the pool FIRST (synchronously), then
-          // close. Entries are gone even if `close()` rejects, so the key is
+          // close. The entry is gone even if `close()` rejects, so the key is
           // never poisoned by a failed close.
-          this.connections.delete(key);
-          this.refCounts.delete(key);
+          this.pool.delete(key);
           // Not connected means a dial may be in flight: the manager's close()
           // waits for it, then for the reconnect delay scheduled when it fails.
           // Nothing is open to flush, so the caller does not wait for that; the
@@ -126,8 +128,6 @@ export class ConnectionManagerSingleton {
           } else {
             closing.catch(() => undefined);
           }
-        } else {
-          this.refCounts.set(key, refCount - 1);
         }
       },
     };
@@ -223,7 +223,7 @@ export class ConnectionManagerSingleton {
    * @internal
    */
   _getConnectionCountForTesting(): number {
-    return this.connections.size;
+    return this.pool.size;
   }
 
   /**
@@ -232,10 +232,9 @@ export class ConnectionManagerSingleton {
    */
   async _resetForTesting(): Promise<void> {
     // Close all connections before clearing
-    const closePromises = Array.from(this.connections.values()).map((conn) => conn.close());
+    const closePromises = Array.from(this.pool.values(), ({ connection }) => connection.close());
     await Promise.all(closePromises);
-    this.connections.clear();
-    this.refCounts.clear();
+    this.pool.clear();
   }
 }
 
