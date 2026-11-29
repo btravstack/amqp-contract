@@ -143,7 +143,7 @@ export function defineQueueBinding(
 
 /**
  * Internal helper to call defineQueueBinding with proper type handling.
- * Used by queue.ts to avoid circular dependency.
+ * Used by command.ts and dead-letter-queue.ts, which hold a widened queue type.
  * @internal
  */
 export function defineQueueBindingInternal(

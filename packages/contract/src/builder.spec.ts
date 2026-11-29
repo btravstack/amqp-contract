@@ -663,6 +663,21 @@ describe("builder", () => {
       );
     });
 
+    // Each of these used to define a wait queue with a negative or NaN TTL
+    // (`retry-queue-wait--100ms`), which only failed at the broker, as a 406
+    // on `create()`.
+    it.for([
+      ["initialDelayMs", -100],
+      ["maxDelayMs", Number.NaN],
+      ["backoffMultiplier", -2],
+    ] as const)("should throw for %s: %s", ([option, value]) => {
+      expect(() =>
+        defineQueue("retry-queue", { retry: { mode: "ttl-backoff", [option]: value } }),
+      ).toThrow(
+        `Queue "retry-queue" uses ttl-backoff retry mode with invalid ${option}: ${value}. Must be 0 or more`,
+      );
+    });
+
     it("should throw error for non-integer maxRetries", () => {
       // WHEN/THEN
       expect(() =>
@@ -954,6 +969,19 @@ describe("builder", () => {
   });
 
   describe("defineConsumer", () => {
+    // It used to take a third `options` bag typed `{}`, which accepts any
+    // object: `{ exchange, routingKey }` compiled, was spread into the
+    // definition and bound nothing.
+    it("takes a queue and a message, nothing else", () => {
+      const message = defineMessage(z.object({ id: z.string() }));
+      const queue = defineQueue("test-queue");
+
+      // @ts-expect-error -- a consumer has no options; bind with defineQueueBinding
+      const consumer = defineConsumer(queue, message, { routingKey: "order.created" });
+
+      expect(Object.keys(consumer)).toEqual(["queue", "message"]);
+    });
+
     it("should create a consumer definition", () => {
       // GIVEN
       const message = defineMessage(z.object({ id: z.string() }));

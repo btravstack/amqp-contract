@@ -31,7 +31,6 @@ describe("initial topology setup failure", () => {
 
     // ...and a contract declaring the same queue as transient — the classic
     // operator mistake, which RabbitMQ answers with 406 PRECONDITION_FAILED
-    const exchange = defineExchange("setup-clash-x", { type: "topic", durable: false });
     const dlx = defineExchange("setup-clash-dlx", { type: "topic", durable: false });
     const dlq = defineQueue("setup-clash-dlq", { type: "classic", durable: false });
     const queue = defineQueue("setup-clash", {
@@ -41,7 +40,7 @@ describe("initial topology setup failure", () => {
     });
     const message = defineMessage(z.object({ id: z.string() }));
     const contract = defineContract({
-      consumers: { onClash: defineConsumer(queue, message, { exchange, routingKey: "clash" }) },
+      consumers: { onClash: defineConsumer(queue, message) },
       queues: { dlq },
       bindings: { dlqBinding: defineQueueBinding(dlq, dlx, { routingKey: "#" }) },
     });

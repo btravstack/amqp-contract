@@ -95,6 +95,20 @@ describe("defineContractBinding", () => {
     expect(() => defineContractBinding(contract, { queues })).toThrow("defineContractBinding");
   });
 
+  it("names what is known when a mapping key is not a resource, and what collides", () => {
+    // GIVEN
+    const contract = defineContract({
+      queues: { first: defineQueue("first"), second: defineQueue("second") },
+    });
+    // WHEN / THEN
+    expect(() => defineContractBinding(contract, { queues: { firstQueue: "x" } })).toThrow(
+      'unknown queue "firstQueue" — mapping keys are broker names; this contract has: first, second',
+    );
+    expect(() => defineContractBinding(contract, { queues: { first: "second" } })).toThrow(
+      'two queues would be named "second"',
+    );
+  });
+
   it("should reject collisions with derived retry resources", () => {
     // GIVEN
     const first = defineQueue("first", {

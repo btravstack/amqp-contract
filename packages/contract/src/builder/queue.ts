@@ -272,6 +272,19 @@ export function defineQueue(name: string, options?: DefineQueueOptions): QueueDe
       }
     }
   }
+  if (inputRetry.mode === "ttl-backoff") {
+    for (const option of ["initialDelayMs", "maxDelayMs", "backoffMultiplier"] as const) {
+      const value = inputRetry[option];
+      // `!(>= 0)` also catches NaN. Infinity is left alone: the other bound caps it.
+      if (value !== undefined && !(value >= 0)) {
+        // oxlint-disable-next-line unthrown/no-throw -- fail-fast declaration-time config error
+        throw new Error(
+          `Queue "${name}" uses ttl-backoff retry mode with invalid ${option}: ${value}. ` +
+            `Must be 0 or more — it becomes a wait queue's TTL, which the broker refuses otherwise.`,
+        );
+      }
+    }
+  }
 
   // Resolve retry options with defaults
   const retry =

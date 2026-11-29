@@ -29,8 +29,9 @@ import {
 } from "./builder/index.js";
 
 // Runtime helpers shared with core / worker / asyncapi, not part of the
-// contract-authoring API. They live on `@amqp-contract/contract/internal`;
-// these root aliases remain only until the sibling packages switch imports.
+// contract-authoring API. They live on `@amqp-contract/contract/internal`,
+// which is what the sibling packages import. These root aliases shipped in
+// 3.0.0, so they stay until 4.0.
 
 /** @deprecated Import from "@amqp-contract/contract/internal" — an internal helper with no semver guarantee. */
 export const deriveTtlBackoffInfrastructure = _deriveTtlBackoffInfrastructure;

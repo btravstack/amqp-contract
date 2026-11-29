@@ -159,7 +159,7 @@ describe("define-time structural validation", () => {
           response: defineMessage(z.object({})),
           eror: {},
         } as never),
-      ).toThrow('Unknown option "eror" on RPC "(anonymous)"');
+      ).toThrow('Unknown option "eror" on RPC on queue "rpc.q"');
     });
 
     it("rejects error map entries without a Standard Schema payload", () => {

@@ -151,23 +151,6 @@ export function _internal_resolvePublisherRoutability(
 }
 
 /**
- * True when a message published to `exchange` with `routingKey` reaches at
- * least one queue, directly or through exchange-to-exchange forwards.
- *
- * The boolean-only view of {@link _internal_resolvePublisherRoutability}, kept
- * for callers that only need the verdict.
- *
- * @internal
- */
-export function _internal_isPublisherRoutable(
-  exchange: ExchangeDefinition,
-  routingKey: string | undefined,
-  bindings: readonly BindingDefinition[],
-): boolean {
-  return _internal_resolvePublisherRoutability(exchange, routingKey, bindings).routable;
-}
-
-/**
  * The routing patterns declared on an exchange, in declaration order — used
  * to make the define-time error actionable by showing what *is* declared.
  *

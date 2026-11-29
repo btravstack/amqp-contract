@@ -87,8 +87,8 @@ export function defineContractBinding(
   contract: ContractDefinition,
   binding: ContractBinding,
 ): object {
-  validateMapping(contract.exchanges ?? {}, binding.exchanges ?? {});
-  validateMapping(contract.queues ?? {}, binding.queues ?? {});
+  validateMapping("exchange", contract.exchanges ?? {}, binding.exchanges ?? {});
+  validateMapping("queue", contract.queues ?? {}, binding.queues ?? {});
   const exchangeName = (name: string) =>
     (binding.exchanges && Object.hasOwn(binding.exchanges, name)
       ? binding.exchanges[name]
@@ -189,16 +189,22 @@ function map<T, U>(
 }
 
 function validateMapping(
+  kind: "exchange" | "queue",
   resources: Record<string, unknown>,
   mapping: Readonly<Record<string, string>>,
 ): void {
   for (const [name, physical] of Object.entries(mapping)) {
-    if (!Object.hasOwn(resources, name)) fail(`unknown resource: ${name}`);
+    if (!Object.hasOwn(resources, name)) {
+      fail(
+        `unknown ${kind} "${name}" — mapping keys are broker names; this contract has: ${Object.keys(resources).join(", ") || "none"}`,
+      );
+    }
     validateName(name);
     validateName(physical);
   }
   const names = Object.keys(resources).map((name) => mapping[name] ?? name);
-  if (new Set(names).size !== names.length) fail("physical resource names collide");
+  const duplicate = names.find((name, index) => names.indexOf(name) !== index);
+  if (duplicate !== undefined) fail(`two ${kind}s would be named "${duplicate}"`);
 }
 
 function validateName(name: string): void {
