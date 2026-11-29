@@ -170,10 +170,9 @@ it("dead-letters a non-retryable failure", async ({
     }),
     urls: [amqpConnectionUrl],
   }).getOrThrow();
-  // After the worker: it declares `orders-dlx`, which `initConsumer` binds to.
-  const waitForDead = await initConsumer("orders-dlx", "order.failed");
-
   try {
+    // After the worker: it declares `orders-dlx`, which `initConsumer` binds to.
+    const waitForDead = await initConsumer("orders-dlx", "order.failed");
     publishMessage(
       { exchange: "orders", routingKey: "order.created" },
       { orderId: "1", amount: 1 },
