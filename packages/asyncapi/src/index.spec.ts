@@ -2142,7 +2142,9 @@ describe("AsyncAPIGenerator", () => {
     return refs.filter((ref) => {
       let node: unknown = doc;
       for (const segment of ref.slice(2).split("/")) {
-        node = (node as Record<string, unknown> | undefined)?.[segment];
+        // A JSON Pointer token (RFC 6901): `~1` is `/`, `~0` is `~`.
+        const key = segment.replaceAll("~1", "/").replaceAll("~0", "~");
+        node = (node as Record<string, unknown> | undefined)?.[key];
       }
       return node === undefined;
     });
@@ -2215,6 +2217,37 @@ describe("AsyncAPIGenerator", () => {
         type: "object",
         not: { required: [RPC_ERROR_CODE_HEADER] },
       });
+      await expect(new Parser().parse(JSON.stringify(doc))).resolves.toEqual(
+        expect.objectContaining({ diagnostics: [] }),
+      );
+    });
+
+    // RabbitMQ and the contract take any name; a `$ref` is a JSON Pointer, where
+    // `/` separates tokens, and AsyncAPI restricts the keys under `components`.
+    it("escapes names a reference or a component key cannot hold", async () => {
+      const contract = defineContract({
+        rpcs: {
+          "get order": defineRpc(defineQueue("rpc/orders~v1", { onPoison: "drop" }), {
+            request: defineMessage(z.object({ id: z.string() })),
+            response: defineMessage(z.object({ id: z.string() })),
+          }),
+        },
+      });
+
+      const doc = await new AsyncAPIGenerator().generate(
+        contract as unknown as ContractDefinition,
+        { info: { title: "RPC", version: "1.0.0" } },
+      );
+
+      expect(doc.operations?.["get order"]).toMatchObject({
+        channel: { $ref: "#/channels/rpc~1orders~0v1" },
+        messages: [{ $ref: "#/channels/rpc~1orders~0v1/messages/get_orderRequest" }],
+      });
+      expect(Object.keys(doc.components?.messages ?? {})).toEqual([
+        "get_orderRequest",
+        "get_orderResponse",
+      ]);
+      expect(danglingRefs(doc)).toEqual([]);
       await expect(new Parser().parse(JSON.stringify(doc))).resolves.toEqual(
         expect.objectContaining({ diagnostics: [] }),
       );
