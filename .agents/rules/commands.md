@@ -43,5 +43,5 @@ pnpm changeset            # Create changeset entry for version bumps
 
 Lefthook runs `oxfmt` and `oxlint` on every `git commit`, and commitlint on `commit-msg`, so format / lint / message-format breakage is caught automatically. Before pushing, also run:
 
-- `pnpm typecheck` — type errors are not in the pre-commit hook
-- `pnpm test` — unit tests (integration tests run in CI)
+- `pnpm check` — everything CI gates on except the integration tests and the docs build: format, lint, typecheck, knip, unit tests, and publint + attw on the built packages
+- `pnpm test:integration` when you touched the broker path (needs Docker)

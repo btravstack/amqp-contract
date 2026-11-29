@@ -98,13 +98,6 @@ await worker.close().get();
 
 ## Installation
 
-> [!NOTE]
-> This README describes **amqp-contract 3.x**, which is published under the `beta` npm tag until 3.0 is stable — `latest` is still 2.x, and the root of the documentation site documents 2.x (the 3.x docs are at [/beta/](https://btravstack.github.io/amqp-contract/beta/)). Install 3.x with:
->
-> ```bash
-> pnpm add @amqp-contract/contract@beta @amqp-contract/client@beta @amqp-contract/worker@beta unthrown zod
-> ```
-
 Requires **Node.js 22.22+**.
 
 ```bash

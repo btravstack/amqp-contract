@@ -25,10 +25,10 @@ If applicable, add screenshots to help explain your problem.
 
 **Environment (please complete the following information):**
 
-- Node.js version: [e.g. 20.10.0]
-- Package version: [e.g. @amqp-contract/client@0.1.0]
-- AMQP/RabbitMQ version: [e.g. RabbitMQ 3.12.0]
-- Schema validation library: [e.g. Zod 3.22.0, Valibot 0.25.0, or ArkType 2.0.0]
+- Node.js version: [e.g. 22.22.0]
+- Package version: [e.g. @amqp-contract/client@3.0.1]
+- AMQP/RabbitMQ version: [e.g. RabbitMQ 4.2.1]
+- Schema validation library: [e.g. Zod 4.6.7, Valibot 1.5.0, or ArkType 2.2.9]
 
 **Additional context**
 Add any other context about the problem here.

@@ -165,13 +165,13 @@ On a quorum queue, `defineQueue` sets the `x-delivery-limit` argument to `maxRet
 
 ### `ttl-backoff`
 
-| Option              | Default | Description                                |
-| ------------------- | ------- | ------------------------------------------ |
-| `maxRetries`        | 3       | Maximum attempts                           |
-| `initialDelayMs`    | 1000    | First delay                                |
-| `maxDelayMs`        | 30000   | Delay cap (applied to the base delay)      |
-| `backoffMultiplier` | 2       | Exponential factor                         |
-| `jitter`            | `true`  | ±50% randomisation, avoids thundering herd |
+| Option              | Default | Description                                                              |
+| ------------------- | ------- | ------------------------------------------------------------------------ |
+| `maxRetries`        | 3       | Retries after the first attempt (`maxRetries + 1` handler runs in total) |
+| `initialDelayMs`    | 1000    | First delay                                                              |
+| `maxDelayMs`        | 30000   | Delay cap (base and jittered delay)                                      |
+| `backoffMultiplier` | 2       | Exponential factor                                                       |
+| `jitter`            | `true`  | ±50% randomisation, avoids thundering herd                               |
 
 The base delay is `initialDelayMs * backoffMultiplier ^ attempt`, capped at `maxDelayMs`. Each **distinct** base delay gets its own wait queue, `{queueName}-wait-{delayMs}ms`, declared by `setupAmqpTopology` at channel-setup time (derived from the queue's retry config via `deriveTtlBackoffInfrastructure` — never stored in the contract). The worker publishes the retry copy to the tier queue via the default exchange; the tier dead-letters it back to the main queue when its TTL expires.
 
@@ -249,17 +249,20 @@ Each `errors` entry is `{ data, message? }`: `data` is the Standard Schema valid
 
 `TypedAmqpClient.create({ … })`:
 
-| Option                  | Type                            | Default                     |
-| ----------------------- | ------------------------------- | --------------------------- |
-| `contract`              | contract                        | required                    |
-| `urls`                  | `ConnectionUrl[]`               | required                    |
-| `connectionOptions`     | amqp-connection-manager options | —                           |
-| `defaultPublishOptions` | `PublishOptions`                | `{ persistent: true }`      |
-| `connectTimeoutMs`      | `number \| null`                | 30000; `null` waits forever |
-| `logger`                | `Logger`                        | —                           |
-| `telemetry`             | `TelemetryProvider`             | auto-detected               |
-| `publishInterceptors`   | `PublishInterceptor[]`          | —                           |
-| `callInterceptors`      | `CallInterceptor[]`             | —                           |
+| Option                  | Type                              | Default                                 |
+| ----------------------- | --------------------------------- | --------------------------------------- |
+| `contract`              | contract                          | required                                |
+| `urls`                  | `ConnectionUrl[]`                 | this or `connection` (exactly one)      |
+| `connection`            | `AmqpConnectionManager`           | one you own; never closed by the client |
+| `connectionOptions`     | amqp-connection-manager options   | —                                       |
+| `defaultPublishOptions` | `PublishOptions`                  | `{ persistent: true }`                  |
+| `connectTimeoutMs`      | `number \| null`                  | 30000; `null` waits forever             |
+| `publishTimeoutMs`      | `number \| null`                  | 30000; `null` buffers without limit     |
+| `topology`              | `"assert" \| "passive" \| "none"` | `"assert"`                              |
+| `logger`                | `Logger`                          | —                                       |
+| `telemetry`             | `TelemetryProvider`               | auto-detected                           |
+| `publishInterceptors`   | `PublishInterceptor[]`            | —                                       |
+| `callInterceptors`      | `CallInterceptor[]`               | —                                       |
 
 `ConnectionUrl` is amqp-connection-manager's URL type — a plain `amqp://` string, an amqplib `Options.Connect` object, or `{ url, connectionOptions }`.
 
@@ -275,9 +278,14 @@ An invalid `connectTimeoutMs` (`NaN`, zero, negative, `Infinity`) surfaces as a 
 | ------------------------ | --------------------------------------------------------------- |
 | `contract`               | contract                                                        |
 | `handlers`               | one entry per consumer and RPC                                  |
-| `urls`                   | `ConnectionUrl[]`                                               |
+| `urls`                   | `ConnectionUrl[]` — this or `connection` (exactly one)          |
+| `connection`             | `AmqpConnectionManager` you own; never closed by the worker     |
 | `connectionOptions`      | amqp-connection-manager options                                 |
 | `connectTimeoutMs`       | `number \| null` (default 30000; `null` waits forever)          |
+| `publishTimeoutMs`       | `number \| null` (default 30000) — retry and reply publishes    |
+| `topology`               | `"assert"` (default), `"passive"` or `"none"`                   |
+| `maxMessageBytes`        | `number` (default 16 MiB) — cap on one inbound body             |
+| `rpc.allowReplyTo`       | `(replyTo) => boolean` (default: direct reply-to only)          |
 | `defaultConsumerOptions` | `ConsumerOptions` (see below)                                   |
 | `middleware`             | `WorkerMiddleware`, an array of them, or `composeMiddleware(…)` |
 | `createContext`          | `(info) => context`                                             |

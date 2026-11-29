@@ -119,6 +119,8 @@ app.get("/ready", (_req, res) => {
 
 Keep that on readiness, not liveness: a reconnecting process recovers by itself, and restarting it only adds a cold start. Consumers resume once the connection is back, and publishes issued meanwhile wait up to `publishTimeoutMs` before failing with `PublishError`.
 
+One case does not recover by itself. When the broker closes the channel but keeps the connection — a handler that outlives RabbitMQ's `consumer_timeout`, a `406` — amqp-connection-manager opens a new channel only on the next connection reconnect. The library logs it at `error` and `isConnected()` stays `false`. Restart a process whose `isConnected()` has been `false` for longer than any outage you would wait out: a liveness probe on the same check with a long failure threshold does it. See [lifecycles](/reference/lifecycles#client).
+
 ## Where next
 
 - [Tune performance](/how-to/tune-performance) — prefetch, message size and what to watch.

@@ -82,7 +82,7 @@ result.match({
 });
 ```
 
-Always set `timeoutMs`. A call with no reply is otherwise bounded only by the server-side default, and a caller holding a request open is holding memory.
+`timeoutMs` is required — there is no default. A caller holding a request open is holding memory, so pick the shortest budget the handler can meet.
 
 The request is published with `expiration` set to `timeoutMs` (rounded up to whole milliseconds), so a request no worker picked up before the caller gave up is never answered for nobody: the broker expires it out of the RPC queue. Every consumed queue has a dead-letter exchange (unless it is `onPoison: "drop"`, where the request is discarded), so an expired request lands in the dead-letter queue with an `x-death` reason of `expired`. Pass `publishOptions: { expiration }` to override it.
 
