@@ -9,6 +9,7 @@ import {
   defineRpc,
 } from "@amqp-contract/contract";
 import { MessageValidationError } from "@amqp-contract/core";
+import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -53,6 +54,17 @@ vi.mock("amqp-connection-manager", async () => {
 });
 
 const tenantHeaders = z.object({ "x-tenant-id": z.string() });
+/** Accepts anything, after 150ms. */
+const slowHeaders: StandardSchemaV1<Record<string, unknown>> = {
+  "~standard": {
+    version: 1,
+    vendor: "test",
+    validate: (value) =>
+      new Promise((resolve) =>
+        setTimeout(() => resolve({ value: value as Record<string, unknown> }), 150),
+      ),
+  },
+};
 const contract = defineContract({
   publishers: {
     orderCreated: defineEventPublisher(
@@ -66,6 +78,13 @@ const contract = defineContract({
       defineQueue("rpc.get-order", { type: "classic", durable: false, onPoison: "drop" }),
       {
         request: defineMessage(z.object({ id: z.string() }), { headers: tenantHeaders }),
+        response: defineMessage(z.object({ id: z.string() })),
+      },
+    ),
+    slowOrder: defineRpc(
+      defineQueue("rpc.slow-order", { type: "classic", durable: false, onPoison: "drop" }),
+      {
+        request: defineMessage(z.object({ id: z.string() }), { headers: slowHeaders }),
         response: defineMessage(z.object({ id: z.string() })),
       },
     ),
@@ -129,6 +148,17 @@ describe("headers schema on the publishing side", () => {
     const result = await client.call("getOrder", { id: "1" }, { timeoutMs: 1_000 });
 
     expect(result.isErr() && result.error).toBeInstanceOf(MessageValidationError);
+    expect(wrapper().publish).not.toHaveBeenCalled();
+    await client.close().get();
+  });
+
+  it("INVARIANT: a call that timed out while its request was being validated never publishes it", async () => {
+    const client = await createClient();
+
+    const result = await client.call("slowOrder", { id: "1" }, { timeoutMs: 20 });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+
+    expect(result).toBeErrTagged("@amqp-contract/RpcTimeoutError");
     expect(wrapper().publish).not.toHaveBeenCalled();
     await client.close().get();
   });

@@ -12,7 +12,7 @@ import { _internal_resetConnections } from "@amqp-contract/core/internal";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { AmqpConnectionManager } from "amqp-connection-manager";
 import type { ConsumeMessage } from "amqplib";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 
 import { TypedAmqpClient } from "./client.js";
@@ -179,6 +179,51 @@ describe("RPC timeout vs slow reply validation", () => {
     expect(result).toBeErrTagged("@amqp-contract/RpcTimeoutError");
     expect(Date.now() - startedAt).toBeLessThan(2_000);
 
+    await client.close().get();
+  });
+
+  // A request still in the channel's buffer when the caller gives up must not
+  // be sent later: a worker would run it for nobody, and a caller that retried
+  // would have it run twice.
+  it("INVARIANT: the request publish is given the caller's remaining budget, so a buffered request is dropped at timeoutMs", async () => {
+    const client = await TypedAmqpClient.create({
+      contract: makeContract(z.object({ sum: z.number() })),
+      urls: ["amqp://localhost"],
+    }).getOrThrow();
+
+    const pending = client.call("calculate", { a: 1, b: 2 }, { timeoutMs: 400 });
+    await vi.waitFor(() => expect(wrapper().publish).toHaveBeenCalledTimes(1));
+
+    const { timeout } = (wrapper().publish.mock.calls[0] as unknown[])[3] as { timeout: number };
+    expect(timeout).toBeGreaterThan(0);
+    expect(timeout).toBeLessThanOrEqual(400);
+
+    await client.close().get();
+    await pending;
+  });
+
+  // That publish timeout and the call's own timer end in the same instant.
+  it("a request publish that times out as the caller's budget ends is the call's timeout, not a PublishError", async () => {
+    const client = await TypedAmqpClient.create({
+      contract: makeContract(z.object({ sum: z.number() })),
+      urls: ["amqp://localhost"],
+    }).getOrThrow();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    onTestFinished(() => void vi.useRealTimers());
+    let rejectPublish!: (reason: Error) => void;
+    wrapper().publish.mockImplementationOnce(
+      () => new Promise((_, reject) => (rejectPublish = reject)),
+    );
+
+    const pending = client.call("calculate", { a: 1, b: 2 }, { timeoutMs: 100 });
+    while (wrapper().publish.mock.calls.length === 0) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    vi.setSystemTime(Date.now() + 100);
+    rejectPublish(new Error("timeout"));
+
+    expect(await pending).toBeErrTagged("@amqp-contract/RpcTimeoutError");
+    vi.useRealTimers();
     await client.close().get();
   });
 
