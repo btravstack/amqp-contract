@@ -421,13 +421,11 @@ describe("AmqpClient Integration", () => {
   it("isConnected reads false after the broker closes the channel, and true again once the client recovers", async ({
     amqpConnectionUrl,
   }) => {
-    // amqp-connection-manager announces no channel-level close, so a channel
-    // the broker closed while the connection stayed up would leave a dead
-    // client reporting ready. It cannot happen with amqplib 2: nothing listens
-    // for the channel's 'error', so amqplib's emit throws, its frame loop
-    // treats that as a socket error, and the whole connection is torn down —
-    // then re-established, channel included. If an upgrade ever keeps the
-    // connection up, this fails and isConnected() must track the channel.
+    // With amqplib 2 a broker channel close takes the connection with it:
+    // nothing listens for the channel's 'error', so amqplib's emit throws, its
+    // frame loop treats that as a socket error, and the whole connection is
+    // torn down — then re-established, channel included. The next test is the
+    // case where the connection survives.
     const client = new AmqpClient({}, { urls: [amqpConnectionUrl] });
     await client.waitForConnect().getOrThrow();
 
@@ -439,4 +437,42 @@ describe("AmqpClient Integration", () => {
     expect([result.isErr(), whileDown]).toEqual([true, false]);
     await client.close().get();
   });
+
+  // The test above recovers by accident: nobody listens for the channel's
+  // 'error'. One listener — a `setup` that logs channel errors is ordinary
+  // amqplib advice — and the connection survives the close with no channel on
+  // it, which amqp-connection-manager never reopens by itself.
+  it("INVARIANT: a channel the broker closed under a live connection is reopened by the client", async ({
+    amqpConnectionUrl,
+  }) => {
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const client = new AmqpClient(
+      { exchanges: { orders: defineExchange("recover-x", { durable: false }) } },
+      {
+        urls: [amqpConnectionUrl],
+        logger,
+        channelOptions: {
+          setup: (channel: { on: (event: string, listener: () => void) => void }) =>
+            Promise.resolve(channel.on("error", () => {})),
+        },
+      },
+    );
+    await client.waitForConnect().getOrThrow();
+    const disconnected = vi.fn();
+    client.getConnection().on("disconnect", disconnected);
+
+    await client.publish({ exchange: "no-such-exchange", routingKey: "k" }, {});
+    await vi.waitFor(() => expect(client.isConnected()).toBe(false), { timeout: 5_000 });
+    const connectionSurvived = disconnected.mock.calls.length === 0;
+
+    await vi.waitFor(() => expect(client.isConnected()).toBe(true), { timeout: 15_000 });
+    const published = await client.publish({ exchange: "recover-x", routingKey: "k" }, {});
+
+    expect([connectionSurvived, published.isOk()]).toEqual([true, true]);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("closed by the broker"),
+      expect.anything(),
+    );
+    await client.close().get();
+  }, 30_000);
 });

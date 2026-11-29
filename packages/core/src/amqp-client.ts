@@ -320,20 +320,31 @@ export type AmqpConsumeOptions = Omit<Options.Consume, "prefetch"> & {
  *   connect. Sticky: amqp-connection-manager announces `'connect'` anyway, and
  *   the first `waitForConnect()` must still fail.
  * - `ready` — the channel has connected at least once. A later outage is the
- *   manager's to recover; `isConnected()` reports it.
- * - `channel-lost` — the broker closed the channel while the connection
- *   stayed up (a 406, a consumer timeout). amqp-connection-manager opens a
- *   channel only when the CONNECTION (re)connects, so nothing is consumed or
- *   published until it does; `isConnected()` is `false` so a health probe
- *   sees it.
+ *   manager's to recover; `isConnected()` reports it. `since` and `losses`
+ *   pace the recovery below.
+ * - `channel-lost` — the broker closed the channel (a 406, a consumer
+ *   timeout) and the connection stayed up. amqplib normally takes the
+ *   connection down with it — it throws on a channel 'error' nobody listens
+ *   for — but one listener (a `setup` that logs channel errors) keeps the
+ *   connection, and amqp-connection-manager opens a channel only when the
+ *   CONNECTION (re)connects. `recovery` is the timer that reconnects it;
+ *   `isConnected()` is `false` meanwhile.
  * - `closed` — terminal. `result` is the one teardown every `close()` shares.
  */
 type Lifecycle =
   | { kind: "connecting" }
   | { kind: "setup-failed"; cause: unknown }
-  | { kind: "ready" }
-  | { kind: "channel-lost" }
+  | { kind: "ready"; since: number; losses: number }
+  | { kind: "channel-lost"; losses: number; recovery: NodeJS.Timeout }
   | { kind: "closed"; result: AsyncResult<void, never> };
+
+/**
+ * Delay before reconnecting for a lost channel: 1s, doubling for each loss
+ * that follows a channel younger than {@link CHANNEL_STABLE_MS} (whatever
+ * closed it is still there), capped at 30s.
+ */
+const CHANNEL_STABLE_MS = 60_000;
+const channelRecoveryDelayMs = (losses: number): number => Math.min(30_000, 1_000 * 2 ** losses);
 
 /** Every move {@link Lifecycle} may make; anything else is ignored. */
 const LIFECYCLE_MOVES: Record<Lifecycle["kind"], readonly Lifecycle["kind"][]> = {
@@ -512,7 +523,8 @@ export class AmqpClient {
     // still letting callers attach their own observers via `on('error', …)`.
     this.channelWrapper.on("connect", () => {
       this.channelEpoch += 1;
-      this.transition({ kind: "ready" });
+      const losses = this.lifecycle.kind === "channel-lost" ? this.lifecycle.losses : 0;
+      this.transition({ kind: "ready", since: Date.now(), losses });
     });
 
     const logger = options.logger;
@@ -561,20 +573,36 @@ export class AmqpClient {
    * happened.
    */
   private transition(next: Lifecycle): boolean {
-    const allowed = LIFECYCLE_MOVES[this.lifecycle.kind].includes(next.kind);
-    if (allowed) this.lifecycle = next;
-    return allowed;
+    const from = this.lifecycle;
+    const allowed = LIFECYCLE_MOVES[from.kind].includes(next.kind);
+    if (!allowed) return false;
+    if (from.kind === "channel-lost") clearTimeout(from.recovery);
+    this.lifecycle = next;
+    return true;
   }
 
   /**
    * A channel closed. When the connection went with it the manager recovers
-   * by itself; when it did not, this client is deaf and mute and says so.
+   * by itself. When it did not, nothing will ever reopen the channel, so this
+   * client reconnects the connection — every channel on it, which is the
+   * price of the only recovery amqp-connection-manager offers.
    */
   private onChannelClosed(): void {
-    if (!this.connection.isConnected() || !this.transition({ kind: "channel-lost" })) return;
+    const from = this.lifecycle;
+    if (from.kind !== "ready" || !this.connection.isConnected()) return;
+    const losses = Date.now() - from.since < CHANNEL_STABLE_MS ? from.losses : 0;
+    const delayMs = channelRecoveryDelayMs(losses);
+    const recovery = setTimeout(() => {
+      // Still lost, and the connection has not dropped by itself meanwhile.
+      if (this.lifecycle.kind === "channel-lost" && this.connection.isConnected()) {
+        this.connection.reconnect();
+      }
+    }, delayMs);
+    recovery.unref();
+    this.transition({ kind: "channel-lost", losses: losses + 1, recovery });
     this.logger?.error(
-      "AMQP channel closed by the broker while the connection is up: nothing is consumed or published until the connection reconnects",
-      { hint: "isConnected() is now false; restart the process or reconnect the connection" },
+      "AMQP channel closed by the broker while the connection is up: nothing is consumed or published until the connection is reconnected",
+      { reconnectInMs: delayMs, consecutiveLosses: losses + 1 },
     );
   }
 

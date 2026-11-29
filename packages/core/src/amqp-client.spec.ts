@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 
 import type { ContractDefinition } from "@amqp-contract/contract";
 import amqp, { type AmqpConnectionManager } from "amqp-connection-manager";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { AmqpClient, DEFAULT_PREFETCH } from "./amqp-client.js";
 import { ConnectionManagerSingleton } from "./connection-manager.js";
@@ -29,6 +29,7 @@ vi.mock("amqp-connection-manager", async () => {
         on: vi.fn(),
         removeListener: vi.fn(),
         isConnected: () => true,
+        reconnect: vi.fn(),
         close: vi.fn(() => Promise.resolve()),
       })),
     },
@@ -166,10 +167,13 @@ describe("AmqpClient connection source", () => {
   // (re)connects: one the broker closed by itself (a 406, a consumer timeout)
   // stays gone while the connection is up — nothing is consumed or published.
   it("INVARIANT: a channel the broker closed on its own reads as not connected until a channel reconnects", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    onTestFinished(() => void vi.useRealTimers());
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const client = new AmqpClient(contract, { urls: ["amqp://localhost"], logger });
     const pooled = vi.mocked(amqp.connect).mock.results.at(-1)?.value as unknown as {
       createChannel: ReturnType<typeof vi.fn>;
+      reconnect: ReturnType<typeof vi.fn>;
     };
     const [{ setup }] = pooled.createChannel.mock.calls[0] as [
       { setup: (channel: unknown) => Promise<void> },
@@ -188,10 +192,31 @@ describe("AmqpClient connection source", () => {
       expect.anything(),
     );
 
+    // The client reconnects the connection itself, after a pause...
+    expect(pooled.reconnect).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1_000);
+    expect(pooled.reconnect).toHaveBeenCalledTimes(1);
+
     wrapper().emit("connect");
     expect(client.isConnected()).toBe(true);
 
+    // ...a longer one when the new channel is closed straight away...
+    await setup(channel);
+    channel.emit("close");
+    await new Promise((resolve) => setImmediate(resolve));
+    vi.advanceTimersByTime(1_000);
+    expect(pooled.reconnect).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1_000);
+    expect(pooled.reconnect).toHaveBeenCalledTimes(2);
+
+    // ...and never after close().
+    wrapper().emit("connect");
+    await setup(channel);
+    channel.emit("close");
+    await new Promise((resolve) => setImmediate(resolve));
     await client.close().get();
+    vi.advanceTimersByTime(60_000);
+    expect(pooled.reconnect).toHaveBeenCalledTimes(2);
   });
 
   it("refuses both or neither of urls / connection", () => {

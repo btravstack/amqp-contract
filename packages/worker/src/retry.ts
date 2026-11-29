@@ -232,7 +232,7 @@ function publishForRetry(
   // The copy is published by the WORKER, through the default exchange. Two
   // things the sender set must not ride along: `CC` / `BCC` route a copy to
   // every key they list — a queue name, here — and a `userId` that is not
-  // this connection's gets the channel closed (406), for good.
+  // this connection's gets the channel closed (406), on every redelivery.
   const { CC: _cc, BCC: _bcc, ...headers } = msg.properties.headers ?? {};
   const { userId: _userId, ...properties } = msg.properties;
   const newRetryCount = readCount(headers, "x-retry-count") + 1;
