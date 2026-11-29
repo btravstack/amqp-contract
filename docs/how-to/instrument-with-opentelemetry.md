@@ -64,6 +64,21 @@ All carry `messaging.system`, `messaging.destination.name` and a `success` boole
 
 This is automatic. On publish, the active trace context is injected into the message headers through the propagator your SDK registered (`traceparent` / `tracestate` with the default W3C setup); `publish()` and `call()` run that injection with their producer span active, so the header carries the producer span. On consume, each delivery runs inside the context extracted from its headers, so the consume span is parented on the producer span and one trace spans producer, broker hop and consumer. The handler (with `createContext` and the middleware) runs with the consume span active, so a message it publishes continues the same trace.
 
+### Refuse trace context from publishers you do not trust
+
+`traceparent` and `baggage` are headers, and a header says whatever its publisher wrote. On a broker shared with publishers outside your control, anyone can attach your consume spans to a trace of their choosing, and push baggage into the calls your handler makes. Tell the worker not to read them:
+
+```typescript
+const worker = await TypedAmqpWorker.create({
+  contract,
+  handlers,
+  urls: ["amqp://localhost"],
+  defaultConsumerOptions: { traceContext: "ignore" },
+}).getOrThrow();
+```
+
+Each delivery then starts a new trace. It is a consumer option, so the `[handler, { traceContext: "ignore" }]` tuple applies it to one queue only.
+
 Without an SDK (or without `@opentelemetry/api`) nothing is injected and headers are left untouched. A misbehaving propagator degrades to "no propagation" — it never fails a publish or a delivery.
 
 To propagate something other than trace context (a tenant id, a correlation id), stamp it with a publish interceptor and read it in worker middleware — see [add middleware](/how-to/add-middleware).

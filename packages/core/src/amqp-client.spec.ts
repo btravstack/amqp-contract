@@ -219,6 +219,29 @@ describe("AmqpClient connection source", () => {
     expect(pooled.reconnect).toHaveBeenCalledTimes(2);
   });
 
+  // The wrapper re-subscribes a cancelled consumer by itself and tells no one:
+  // a deleted queue would otherwise show up only as a silent consumer.
+  it("logs a consumer the broker cancelled", async () => {
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const client = new AmqpClient(contract, { urls: ["amqp://localhost"], logger });
+    const pooled = vi.mocked(amqp.connect).mock.results.at(-1)?.value as unknown as {
+      createChannel: ReturnType<typeof vi.fn>;
+    };
+    const [{ setup }] = pooled.createChannel.mock.calls[0] as [
+      { setup: (channel: unknown) => Promise<void> },
+    ];
+    const channel = new EventEmitter();
+    await setup(channel);
+
+    channel.emit("cancel", { consumerTag: "tag-1" });
+
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("cancelled by the broker"),
+      expect.objectContaining({ consumerTag: "tag-1" }),
+    );
+    await client.close().get();
+  });
+
   it("refuses both or neither of urls / connection", () => {
     const connection = {} as AmqpConnectionManager;
 

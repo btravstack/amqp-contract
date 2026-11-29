@@ -164,6 +164,36 @@ describe("trace context propagation", () => {
     await client.close();
   });
 
+  // `traceparent` and `baggage` are whatever the publisher wrote. On a broker
+  // shared with publishers you do not trust, continuing them lets anyone
+  // attach your spans to their trace and push baggage into your outbound calls.
+  it("INVARIANT: traceContext 'ignore' runs the callback outside the context the headers carry", async () => {
+    context.setGlobalContextManager(new StackContextManager());
+    propagation.setGlobalPropagator(traceIdPropagator);
+    const client = new AmqpClient(contract, { urls: ["amqp://localhost"] });
+    wrapper().consume.mockClear();
+
+    let seen: Span | undefined = producerSpan();
+    await client.consume(
+      "q",
+      () => {
+        seen = trace.getSpan(context.active());
+      },
+      { traceContext: "ignore" },
+    );
+    const [, deliver, options] = wrapper().consume.mock.calls[0] as [
+      string,
+      (msg: ConsumeMessage) => void,
+      Record<string, unknown>,
+    ];
+    deliver({ properties: { headers: { "x-trace-id": TRACE_ID } } } as unknown as ConsumeMessage);
+
+    expect(seen).toBeUndefined();
+    // It is this library's option, not an AMQP consume argument.
+    expect(Object.hasOwn(options, "traceContext")).toBe(false);
+    await client.close();
+  });
+
   it("INVARIANT: a throwing propagator never reaches the data path", async () => {
     context.setGlobalContextManager(new StackContextManager());
     propagation.setGlobalPropagator({

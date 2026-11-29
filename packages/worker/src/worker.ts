@@ -148,14 +148,15 @@ type ConsumerView = {
 
 /**
  * Consumer options a worker handler may configure — a curated subset of the
- * AMQP consume options. `noAck` and `noLocal` are deliberately excluded:
+ * AMQP consume options, plus `traceContext` (`"ignore"` for queues fed by
+ * publishers you do not trust). `noAck` and `noLocal` are deliberately excluded:
  * `noAck: true` would silently break the worker's ack-exactly-once and
  * retry/DLQ invariants (deliveries would be considered settled on send), and
  * `noLocal` is not supported by RabbitMQ.
  */
 export type ConsumerOptions = Pick<
   AmqpConsumeOptions,
-  "prefetch" | "priority" | "arguments" | "consumerTag" | "exclusive"
+  "prefetch" | "priority" | "arguments" | "consumerTag" | "exclusive" | "traceContext"
 >;
 
 /**
@@ -1136,13 +1137,6 @@ export class TypedAmqpWorker<TContract extends ContractDefinition> {
       .consume(
         queueName,
         (msg) => {
-          if (msg === null) {
-            this.logger?.warn("Consumer cancelled by server", {
-              consumerName: String(name),
-              queueName,
-            });
-            return;
-          }
           // Track the processing promise so `close()` can drain in-flight
           // messages before tearing down the channel. The promise never
           // rejects — `dispatchMessage` catches everything — so the returned

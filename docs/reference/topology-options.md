@@ -294,7 +294,7 @@ An invalid `connectTimeoutMs` (`NaN`, zero, negative, `Infinity`) surfaces as a 
 
 A handler entry is either the function or a `[function, ConsumerOptions]` tuple.
 
-`ConsumerOptions` is a curated subset of the AMQP consume options: `prefetch`, `priority`, `arguments`, `consumerTag`, `exclusive`. `noAck` and `noLocal` are deliberately excluded — `noAck: true` would silently break the ack-exactly-once and retry/DLQ invariants, and `noLocal` is not supported by RabbitMQ.
+`ConsumerOptions` is a curated subset of the AMQP consume options: `prefetch`, `priority`, `arguments`, `consumerTag`, `exclusive` — plus `traceContext` (`"continue"` by default; `"ignore"` does not read the trace headers of a delivery, see [instrument with OpenTelemetry](/how-to/instrument-with-opentelemetry#refuse-trace-context-from-publishers-you-do-not-trust)). `noAck` and `noLocal` are deliberately excluded — `noAck: true` would silently break the ack-exactly-once and retry/DLQ invariants, and `noLocal` is not supported by RabbitMQ.
 
 The `middleware` array form composes at runtime like `composeMiddleware(…)` (first entry outermost) but does not thread stepwise context types — see [add middleware](/how-to/add-middleware#chain-several-middleware).
 
