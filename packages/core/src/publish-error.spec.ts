@@ -181,6 +181,18 @@ describe("AmqpClient publish failures", () => {
     void client.close();
   });
 
+  // amqplib moves `CC` and `BCC` into the headers table before encoding it.
+  it("counts CC and BCC against the headers size limit", async () => {
+    const client = new AmqpClient(contract, { urls: ["amqp://localhost"] });
+    wrapper().publish.mockClear();
+
+    const result = await client.publish(target, {}, { CC: Array(400).fill("x".repeat(200)) });
+
+    expect(result.isErr() && result.error.reason).toBe("headers-too-large");
+    expect(wrapper().publish).not.toHaveBeenCalled();
+    void client.close();
+  });
+
   it("a per-publish timeoutMs reaches the channel, never above publishTimeoutMs, and is not sent as an AMQP property", async () => {
     const client = new AmqpClient(contract, { urls: ["amqp://localhost"], publishTimeoutMs: 500 });
     wrapper().publish.mockClear();

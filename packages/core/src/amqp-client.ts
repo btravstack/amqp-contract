@@ -28,6 +28,7 @@ import {
   type PublishFailureReason,
   TechnicalError,
 } from "./errors.js";
+import { encodedHeadersSize } from "./headers-size.js";
 import type { Logger } from "./logger.js";
 import { setupAmqpTopology, type TopologyMode } from "./setup.js";
 import { injectTraceContext, runWithTraceContext } from "./telemetry.js";
@@ -282,36 +283,6 @@ export type AmqpPublishOptions = Options.Publish & {
 
 /** amqplib encodes a headers table into a buffer of this size and throws past it. */
 const MAX_ENCODED_HEADERS_BYTES = 65_536;
-
-/**
- * The size of `value` in an AMQP field table as amqplib encodes it: a type
- * byte, then a length prefix and the bytes for strings, buffers and
- * containers, 1 to 8 bytes for a number by magnitude, 1 for a boolean. Exact
- * for those; for anything else (a bigint, an explicitly typed value) 8 bytes,
- * which is never under the real size — so headers that pass always fit.
- */
-function encodedSize(value: unknown): number {
-  if (typeof value === "string") return 5 + Buffer.byteLength(value);
-  if (typeof value === "boolean") return 2;
-  if (value === null) return 1;
-  if (typeof value === "number") {
-    if (!Number.isInteger(value)) return 9;
-    if (value >= -0x80 && value < 0x80) return 2;
-    if (value >= -0x8000 && value < 0x8000) return 3;
-    return value >= -0x80000000 && value < 0x80000000 ? 5 : 9;
-  }
-  if (value instanceof Uint8Array) return 5 + value.byteLength;
-  if (Array.isArray(value)) {
-    return value.reduce((size: number, item) => size + encodedSize(item), 5);
-  }
-  if (typeof value === "object") {
-    return Object.entries(value).reduce(
-      (size, [key, item]) => size + 1 + Buffer.byteLength(key) + encodedSize(item),
-      5,
-    );
-  }
-  return 9;
-}
 
 /**
  * Consume options that extend amqplib's `Options.Consume` with an optional
@@ -866,8 +837,17 @@ export class AmqpClient {
     // the message is never sent, and the caller hears of it `publishTimeoutMs`
     // later, as a timeout — which reads as "try again". Checked on the final
     // headers: the propagator's fields count too.
-    // (Headers nested too deep to measure are too deep to encode.)
-    const headersSize = fromSafeThrowable(() => encodedSize(headers ?? {}))();
+    // amqplib moves `CC` / `BCC` into the table too (its `api_args.js`, which
+    // this mirrors). A table that cannot be measured — a throwing getter —
+    // cannot be encoded either.
+    const headersSize = fromSafeThrowable(() => {
+      const table = Object.create(headers ?? null) as Record<string, unknown>;
+      for (const key of ["CC", "BCC"] as const) {
+        const keys = amqpOptions[key];
+        if (keys !== undefined) table[key] = [keys].flat().map(String);
+      }
+      return encodedHeadersSize(table);
+    })();
     if (!headersSize.isOk() || headersSize.value > MAX_ENCODED_HEADERS_BYTES) {
       return ErrAsync(new PublishError({ reason: "headers-too-large", target: description }));
     }
