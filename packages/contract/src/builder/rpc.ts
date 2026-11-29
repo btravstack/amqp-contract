@@ -64,7 +64,11 @@ export function defineRpc<
   queue: TQueue,
   messages: { request: TRequestMessage; response: TResponseMessage; errors?: TErrors },
 ): RpcDefinition<TRequestMessage, TResponseMessage, TQueue, TErrors> {
-  _internal_assertKnownKeys("RPC", "(anonymous)", messages, ["request", "response", "errors"]);
+  _internal_assertKnownKeys("RPC on queue", queue?.name ?? "(anonymous)", messages, [
+    "request",
+    "response",
+    "errors",
+  ]);
   _internal_assertStandardSchema("RPC request payload schema", messages.request?.payload);
   _internal_assertStandardSchema("RPC response payload schema", messages.response?.payload);
   if (messages.errors !== undefined) {

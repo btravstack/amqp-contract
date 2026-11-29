@@ -6,7 +6,6 @@ import { defineQueue } from "./queue.js";
 import {
   _internal_declaredPatternsFor,
   _internal_exchangeHasAlternateExchange,
-  _internal_isPublisherRoutable,
   _internal_resolvePublisherRoutability,
 } from "./routability.js";
 
@@ -22,36 +21,48 @@ function queueBinding(exchange: ExchangeDefinition, routingKey: string): Binding
   return { type: "queue", queue: q, exchange, routingKey } as BindingDefinition;
 }
 
-describe("_internal_isPublisherRoutable", () => {
+describe("_internal_resolvePublisherRoutability verdict", () => {
   it("is routable when a topic queue binding matches the key", () => {
     const bindings = [queueBinding(ordersTopic, "order.#")];
-    expect(_internal_isPublisherRoutable(ordersTopic, "order.created", bindings)).toBe(true);
+    expect(
+      _internal_resolvePublisherRoutability(ordersTopic, "order.created", bindings).routable,
+    ).toBe(true);
   });
 
   it("is NOT routable when no topic binding matches the key", () => {
     const bindings = [queueBinding(ordersTopic, "user.#")];
-    expect(_internal_isPublisherRoutable(ordersTopic, "order.created", bindings)).toBe(false);
+    expect(
+      _internal_resolvePublisherRoutability(ordersTopic, "order.created", bindings).routable,
+    ).toBe(false);
   });
 
   it("is NOT routable when there are no bindings at all", () => {
-    expect(_internal_isPublisherRoutable(ordersTopic, "order.created", [])).toBe(false);
+    expect(_internal_resolvePublisherRoutability(ordersTopic, "order.created", []).routable).toBe(
+      false,
+    );
   });
 
   it("requires exact equality on a direct exchange", () => {
     const bindings = [
       { type: "queue", queue: q, exchange: ordersDirect, routingKey: "order.created" },
     ] as BindingDefinition[];
-    expect(_internal_isPublisherRoutable(ordersDirect, "order.created", bindings)).toBe(true);
-    expect(_internal_isPublisherRoutable(ordersDirect, "order.*", bindings)).toBe(false);
+    expect(
+      _internal_resolvePublisherRoutability(ordersDirect, "order.created", bindings).routable,
+    ).toBe(true);
+    expect(_internal_resolvePublisherRoutability(ordersDirect, "order.*", bindings).routable).toBe(
+      false,
+    );
   });
 
   it("treats any binding on a fanout exchange as routable", () => {
     const bindings = [{ type: "queue", queue: q, exchange: broadcast }] as BindingDefinition[];
-    expect(_internal_isPublisherRoutable(broadcast, undefined, bindings)).toBe(true);
+    expect(_internal_resolvePublisherRoutability(broadcast, undefined, bindings).routable).toBe(
+      true,
+    );
   });
 
   it("is NOT routable on a fanout exchange with no bindings", () => {
-    expect(_internal_isPublisherRoutable(broadcast, undefined, [])).toBe(false);
+    expect(_internal_resolvePublisherRoutability(broadcast, undefined, []).routable).toBe(false);
   });
 
   it("follows an exchange-to-exchange forward to a queue (bridged publisher)", () => {
@@ -60,7 +71,9 @@ describe("_internal_isPublisherRoutable", () => {
       { type: "exchange", source: ordersTopic, destination: billing, routingKey: "order.#" },
       { type: "queue", queue: q, exchange: billing, routingKey: "#" },
     ] as BindingDefinition[];
-    expect(_internal_isPublisherRoutable(ordersTopic, "order.created", bindings)).toBe(true);
+    expect(
+      _internal_resolvePublisherRoutability(ordersTopic, "order.created", bindings).routable,
+    ).toBe(true);
   });
 
   it("is NOT routable when the forward exists but the destination has no matching queue", () => {
@@ -68,7 +81,9 @@ describe("_internal_isPublisherRoutable", () => {
       { type: "exchange", source: ordersTopic, destination: billing, routingKey: "order.#" },
       { type: "queue", queue: q, exchange: billing, routingKey: "user.#" },
     ] as BindingDefinition[];
-    expect(_internal_isPublisherRoutable(ordersTopic, "order.created", bindings)).toBe(false);
+    expect(
+      _internal_resolvePublisherRoutability(ordersTopic, "order.created", bindings).routable,
+    ).toBe(false);
   });
 
   it("terminates on a cyclic exchange graph", () => {
@@ -77,7 +92,9 @@ describe("_internal_isPublisherRoutable", () => {
       { type: "exchange", source: ordersTopic, destination: billing, routingKey: "#" },
       { type: "exchange", source: billing, destination: ordersTopic, routingKey: "#" },
     ] as BindingDefinition[];
-    expect(_internal_isPublisherRoutable(ordersTopic, "order.created", bindings)).toBe(false);
+    expect(
+      _internal_resolvePublisherRoutability(ordersTopic, "order.created", bindings).routable,
+    ).toBe(false);
   });
 });
 
@@ -94,12 +111,14 @@ describe("alternate-exchange", () => {
   });
 
   it("is routable with no bindings at all when the exchange declares one", () => {
-    expect(_internal_isPublisherRoutable(withAe, "order.created", [])).toBe(true);
+    expect(_internal_resolvePublisherRoutability(withAe, "order.created", []).routable).toBe(true);
   });
 
   it("is routable when the declared bindings all reject the key", () => {
     const bindings = [queueBinding(withAe, "user.#")];
-    expect(_internal_isPublisherRoutable(withAe, "order.created", bindings)).toBe(true);
+    expect(_internal_resolvePublisherRoutability(withAe, "order.created", bindings).routable).toBe(
+      true,
+    );
   });
 
   it("does not require the alternate exchange to be declared in this contract", () => {
@@ -133,7 +152,7 @@ describe("alternate-exchange", () => {
       type: "topic",
       arguments: { "x-custom": "value" },
     });
-    expect(_internal_isPublisherRoutable(other, "order.created", [])).toBe(false);
+    expect(_internal_resolvePublisherRoutability(other, "order.created", []).routable).toBe(false);
   });
 });
 

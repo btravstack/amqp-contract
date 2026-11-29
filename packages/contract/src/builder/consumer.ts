@@ -84,7 +84,6 @@ export function extractConsumer(entry: ConsumerEntry): ConsumerDefinition {
  *
  * @param queue - The queue definition to consume from
  * @param message - The message definition with payload schema
- * @param options - Optional consumer configuration
  * @returns A consumer definition with inferred message types
  *
  * @example
@@ -123,11 +122,6 @@ export function extractConsumer(entry: ConsumerEntry): ConsumerDefinition {
 export function defineConsumer<TMessage extends MessageDefinition>(
   queue: QueueDefinition,
   message: TMessage,
-  options?: Omit<ConsumerDefinition<TMessage>, "queue" | "message">,
 ): ConsumerDefinition<TMessage> {
-  return {
-    queue,
-    message,
-    ...options,
-  };
+  return { queue, message };
 }
