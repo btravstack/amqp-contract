@@ -397,11 +397,11 @@ export class AsyncAPIGenerator {
     queue: QueueDefinition,
     bindings: QueueBindingDefinition[] = [],
   ): ChannelObject {
-    // Merge user-provided arguments with derived RabbitMQ args. User
-    // arguments win on collision so consumers can override the derived ones
-    // if they really need to. The DLX description below is then built from the
-    // merged result so the human-readable summary cannot drift from the
-    // structured `arguments` if the user overrode them.
+    // Merge user-provided arguments with derived RabbitMQ args. The typed
+    // `deadLetter` wins on collision, exactly as in core's `setupAmqpTopology`
+    // — the document must describe the queue the broker is declared with.
+    // The DLX description below is built from the merged result so the
+    // human-readable summary cannot drift from the structured `arguments`.
     const derivedArgs: Record<string, unknown> = {};
     if (queue.deadLetter?.exchange) {
       derivedArgs["x-dead-letter-exchange"] = queue.deadLetter.exchange.name;
@@ -409,7 +409,7 @@ export class AsyncAPIGenerator {
         derivedArgs["x-dead-letter-routing-key"] = queue.deadLetter.routingKey;
       }
     }
-    const mergedArgs = { ...derivedArgs, ...queue.arguments };
+    const mergedArgs = { ...queue.arguments, ...derivedArgs };
 
     let description = `AMQP Queue: ${queue.name}`;
     if (bindings.length > 0) {

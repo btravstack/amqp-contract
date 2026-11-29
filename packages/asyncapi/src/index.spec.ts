@@ -1833,6 +1833,40 @@ describe("AsyncAPIGenerator", () => {
       );
     });
 
+    // The broker is declared with the typed `deadLetter` over a raw
+    // `x-dead-letter-exchange` argument (core's setup): the document must
+    // describe that queue, not the one the raw argument asked for.
+    it("documents the dead-letter exchange the broker is declared with when a raw argument disagrees", async () => {
+      const dlx = defineExchange("orders-dlx");
+      const queue = defineQueue("orders-q", {
+        deadLetter: { exchange: dlx },
+        arguments: { "x-dead-letter-exchange": "somewhere-else", "x-max-length": 10 },
+      });
+      const dlq = defineQueue("orders-dlq");
+      const message = defineMessage(z.object({ id: z.string() }));
+
+      const doc = await new AsyncAPIGenerator({
+        schemaConverters: [new ZodToJsonSchemaConverter()],
+      }).generate(
+        defineContract({
+          consumers: { processOrder: defineConsumer(queue, message) },
+          queues: { dlq },
+          bindings: { ordersDlq: defineQueueBinding(dlq, dlx, { routingKey: "#" }) },
+        }) as unknown as ContractDefinition,
+        { info: { title: "DLX precedence", version: "1.0.0" } },
+      );
+
+      const channel = doc.channels?.["orders-q"] as unknown as {
+        description: string;
+        bindings: { amqp: { queue: { arguments: Record<string, unknown> } } };
+      };
+      expect(channel.bindings.amqp.queue.arguments).toMatchObject({
+        "x-dead-letter-exchange": "orders-dlx",
+        "x-max-length": 10,
+      });
+      expect(channel.description).toMatch(/Dead-letters to 'orders-dlx'/);
+    });
+
     it("represents exchange-to-exchange bindings in source and destination channels", async () => {
       const orders = defineExchange("orders");
       const billing = defineExchange("billing");
