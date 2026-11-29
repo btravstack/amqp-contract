@@ -208,8 +208,12 @@ describe("RPC timeout vs slow reply validation", () => {
       contract: makeContract(z.object({ sum: z.number() })),
       urls: ["amqp://localhost"],
     }).getOrThrow();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    // The budget is read off the monotonic clock: a wall-clock step (NTP)
+    // must not stretch it. Timers are frozen so only the publish can end the call.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     onTestFinished(() => void vi.useRealTimers());
+    const now = vi.spyOn(performance, "now");
+    onTestFinished(() => now.mockRestore());
     let rejectPublish!: (reason: Error) => void;
     wrapper().publish.mockImplementationOnce(
       () => new Promise((_, reject) => (rejectPublish = reject)),
@@ -219,7 +223,7 @@ describe("RPC timeout vs slow reply validation", () => {
     while (wrapper().publish.mock.calls.length === 0) {
       await new Promise((resolve) => setImmediate(resolve));
     }
-    vi.setSystemTime(Date.now() + 100);
+    now.mockReturnValue(performance.now() + 100);
     rejectPublish(new Error("timeout"));
 
     expect(await pending).toBeErrTagged("@amqp-contract/RpcTimeoutError");

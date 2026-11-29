@@ -57,7 +57,7 @@ stateDiagram-v2
   validating_reply --> [*]: Err(RpcCancelledError) — close()
 ```
 
-The entry exists before the request is validated and published, so a reply that races the publisher confirm still finds it. `timeoutMs` and `close()` reach a call in either state: a request still buffered behind an outage, or a reply whose schema validates slowly, does not extend the budget and does not outlive `close()`. A request that was buffered when its call timed out may still be published once the connection returns; it carries `expiration = timeoutMs`, and its reply, if any, is counted as late. A call settles once; a second reply for the same `correlationId` is logged as late and counted on `amqp.client.rpc.late_reply`.
+The entry exists before the request is validated and published, so a reply that races the publisher confirm still finds it. `timeoutMs` and `close()` reach a call in either state: a request still buffered behind an outage, or a reply whose schema validates slowly, does not extend the budget and does not outlive `close()`. A request still buffered when its call times out is dropped from the buffer, not published when the connection returns. One written to the broker before the deadline carries what was left of the budget as its `expiration`, so it expires when the call does; a reply that arrives after the call ended is counted as late. A call settles once; a second reply for the same `correlationId` is logged as late and counted on `amqp.client.rpc.late_reply`.
 
 See [client-side RPC errors](/reference/error-model#client-side-rpc-errors) for each error.
 

@@ -671,7 +671,8 @@ export class TypedAmqpClient<TContract extends ContractDefinition> {
       resolveCall(result);
     };
     // The caller's hard budget, whichever phase the call is in when it fires.
-    const deadline = Date.now() + options.timeoutMs;
+    // On the monotonic clock: a wall-clock step (NTP) must not stretch it.
+    const deadline = performance.now() + options.timeoutMs;
     const timer = setTimeout(
       () => settle(Err(new RpcTimeoutError(rpcName, options.timeoutMs))),
       options.timeoutMs,
@@ -722,7 +723,7 @@ export class TypedAmqpClient<TContract extends ContractDefinition> {
         // closed with 406. Rounded up so the request never expires before
         // the caller gives up.
         expiration: {
-          toString: () => String(Math.max(0, Math.ceil(deadline - Date.now()))),
+          toString: () => String(Math.max(0, Math.ceil(deadline - performance.now()))),
         } as unknown as string,
         ...options.publishOptions,
         replyTo: DIRECT_REPLY_TO,
@@ -730,7 +731,7 @@ export class TypedAmqpClient<TContract extends ContractDefinition> {
         contentType: "application/json",
         // A request still buffered when the budget ends (the broker is
         // unreachable) is dropped from the buffer, never sent late.
-        timeoutMs: Math.max(1, deadline - Date.now()),
+        timeoutMs: Math.max(1, deadline - performance.now()),
       };
       // A broker-side failure is AmqpClient's modeled PublishError already.
       // The producer span is active while core stamps the trace headers, so
@@ -766,7 +767,7 @@ export class TypedAmqpClient<TContract extends ContractDefinition> {
           sent.isErr() &&
           sent.error._tag === PublishError.tag &&
           sent.error.reason === "timeout" &&
-          Date.now() >= deadline;
+          performance.now() >= deadline;
         settle(outOfBudget ? Err(new RpcTimeoutError(rpcName, options.timeoutMs)) : sent);
       });
     return callResultAsync;
