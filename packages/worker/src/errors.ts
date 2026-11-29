@@ -80,9 +80,10 @@ export type HandlerError = RetryableError | NonRetryableError;
  * `instanceof HandlerError` to reach for — this guard is the only one-step way
  * to ask "is this either of the two handler errors?".
  *
- * The per-class questions need no helper: `RetryableError` and
- * `NonRetryableError` are exported classes, so `error instanceof RetryableError`
- * says it directly.
+ * For the per-class question, compare the tag: `error._tag ===
+ * NonRetryableError.tag`. Like this guard, that also recognises an error built
+ * by the package's other module format (ESM vs CJS), which `instanceof` does
+ * not.
  *
  * @param error - The error to check
  * @returns True if the error is a RetryableError or a NonRetryableError
@@ -100,7 +101,8 @@ export type HandlerError = RetryableError | NonRetryableError;
  * ```
  */
 export function isHandlerError(error: unknown): error is HandlerError {
-  return error instanceof RetryableError || error instanceof NonRetryableError;
+  const tag = error instanceof Error ? (error as { _tag?: unknown })._tag : undefined;
+  return tag === RetryableError.tag || tag === NonRetryableError.tag;
 }
 
 // =============================================================================
