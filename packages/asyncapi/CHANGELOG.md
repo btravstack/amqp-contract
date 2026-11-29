@@ -1,5 +1,11 @@
 # @amqp-contract/asyncapi
 
+## 3.1.0
+
+### Patch Changes
+
+- @amqp-contract/contract@3.1.0
+
 ## 3.0.1
 
 ### Patch Changes

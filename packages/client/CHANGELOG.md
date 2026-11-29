@@ -1,5 +1,13 @@
 # @amqp-contract/client
 
+## 3.1.0
+
+### Patch Changes
+
+- Updated dependencies [593d27f]
+  - @amqp-contract/core@3.1.0
+  - @amqp-contract/contract@3.1.0
+
 ## 3.0.1
 
 ### Patch Changes
