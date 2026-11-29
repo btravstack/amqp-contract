@@ -209,6 +209,14 @@ describe("AmqpClient connection source", () => {
     vi.advanceTimersByTime(1_000);
     expect(pooled.reconnect).toHaveBeenCalledTimes(2);
 
+    // ...again when the replacement channel is closed before it ever connects
+    // (a setup the broker refuses): no 'connect' comes, so nothing else would.
+    await setup(channel);
+    channel.emit("close");
+    await new Promise((resolve) => setImmediate(resolve));
+    vi.advanceTimersByTime(4_000);
+    expect(pooled.reconnect).toHaveBeenCalledTimes(3);
+
     // ...and never after close().
     wrapper().emit("connect");
     await setup(channel);
@@ -216,7 +224,7 @@ describe("AmqpClient connection source", () => {
     await new Promise((resolve) => setImmediate(resolve));
     await client.close().get();
     vi.advanceTimersByTime(60_000);
-    expect(pooled.reconnect).toHaveBeenCalledTimes(2);
+    expect(pooled.reconnect).toHaveBeenCalledTimes(3);
   });
 
   // The wrapper re-subscribes a cancelled consumer by itself and tells no one:

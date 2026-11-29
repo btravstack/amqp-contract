@@ -194,6 +194,27 @@ describe("trace context propagation", () => {
     await client.close();
   });
 
+  // The size check has to see what is actually sent: the propagator's fields
+  // (`baggage` can be kilobytes) are added after the caller's headers.
+  it("counts the injected trace headers against the headers size limit", async () => {
+    context.setGlobalContextManager(new StackContextManager());
+    propagation.setGlobalPropagator({
+      inject: (_ctx: Context, carrier: Record<string, unknown>) => {
+        carrier["baggage"] = "b".repeat(8_000);
+      },
+      extract: (ctx: Context) => ctx,
+      fields: () => ["baggage"],
+    });
+    const client = new AmqpClient(contract, { urls: ["amqp://localhost"] });
+    wrapper().publish.mockClear();
+
+    const result = await client.publish(target, {}, { headers: { big: "a".repeat(60_000) } });
+
+    expect(result.isErr() && result.error.reason).toBe("headers-too-large");
+    expect(wrapper().publish).not.toHaveBeenCalled();
+    await client.close();
+  });
+
   it("INVARIANT: a throwing propagator never reaches the data path", async () => {
     context.setGlobalContextManager(new StackContextManager());
     propagation.setGlobalPropagator({
