@@ -32,6 +32,20 @@ describe("formatIssue length cap", () => {
     expect(rendered.endsWith("…")).toBe(true);
   });
 
+  // A record key is payload data too, and must not push the reason out.
+  it("keeps the message when the path alone is over the cap", () => {
+    const rendered = formatIssue({ message: "required", path: ["k".repeat(1_000)] });
+
+    expect(rendered.endsWith("…: required")).toBe(true);
+    expect(rendered.length).toBeLessThan(120);
+  });
+
+  it("never cuts through a surrogate pair", () => {
+    const rendered = formatIssue({ message: `${"x".repeat(255)}😀 and more` });
+
+    expect(rendered).toBe(`${"x".repeat(255)}…`);
+  });
+
   it("leaves an ordinary issue untouched", () => {
     expect(formatIssue({ message: "expected string", path: ["id"] })).toBe("id: expected string");
   });
