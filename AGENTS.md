@@ -131,6 +131,7 @@ Each invariant maps to a named guarding test — extend the mapping when you add
 41. **Wire data and credentials do not ride into logs through error text** (a validation issue is capped at 256 characters; an unparseable URL is never logged or kept as a cause) — `packages/contract/src/issues.spec.ts` ("formatIssue length cap") + `packages/core/src/connect-diagnostics.spec.ts` ("never passes an unparseable URL…").
 42. **An RPC call ends at `timeoutMs` even while its request is still buffered** — `packages/client/src/rpc-timeout.spec.ts` ("timeoutMs is honoured while the request publish is still buffered").
 43. **A runtime dependency bump cannot merge without a changeset, and the `unthrown` peer range is the one the bundled `@unthrown/standard-schema` needs** (the catalog pins exact versions outside `packages/`, so a bump would otherwise pass the Changeset job and never be released) — `packages/core/src/runtime-dependencies.spec.ts`.
+44. **A declared `headers` schema is enforced where the message is published, not only where it is consumed** (a publish or an RPC request with headers the schema rejects is `Err(MessageValidationError)` and nothing is sent; the broker would confirm it and every worker dead-letter it) — `packages/client/src/header-validation.spec.ts`.
 
 ## Workflow rules for agents
 

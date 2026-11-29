@@ -199,11 +199,11 @@ Direct-nack paths add nothing, so those dead-lettered messages arrive exactly as
 defineMessage(payloadSchema, options?);
 ```
 
-| Option        | Type            | Purpose                                      |
-| ------------- | --------------- | -------------------------------------------- |
-| `headers`     | Standard Schema | Header shape, validated on the consumer only |
-| `summary`     | `string`        | Short description; flows into AsyncAPI       |
-| `description` | `string`        | Long description; flows into AsyncAPI        |
+| Option        | Type            | Purpose                                           |
+| ------------- | --------------- | ------------------------------------------------- |
+| `headers`     | Standard Schema | Header shape, validated on publish and on consume |
+| `summary`     | `string`        | Short description; flows into AsyncAPI            |
+| `description` | `string`        | Long description; flows into AsyncAPI             |
 
 With no `headers` schema, a handler's `headers` is `undefined`.
 
