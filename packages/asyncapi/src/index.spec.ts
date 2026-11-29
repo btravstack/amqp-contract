@@ -8,7 +8,9 @@ import {
   definePublisher,
   defineQueue,
   defineQueueBinding,
+  defineRpc,
 } from "@amqp-contract/contract";
+import { RPC_ERROR_CODE_HEADER } from "@amqp-contract/core";
 import { Parser } from "@asyncapi/parser";
 import { experimental_ArkTypeToJsonSchemaConverter } from "@orpc/arktype";
 import { experimental_ValibotToJsonSchemaConverter } from "@orpc/valibot";
@@ -2123,6 +2125,144 @@ describe("AsyncAPIGenerator", () => {
       });
 
       expect(vhostsOf(doc)).toEqual({ queue: "orders-prod", exchange: "orders-prod" });
+    });
+  });
+
+  /** Every `$ref` in the document, checked against the document itself. */
+  function danglingRefs(doc: unknown): string[] {
+    const refs: string[] = [];
+    const walk = (node: unknown): void => {
+      if (typeof node !== "object" || node === null) return;
+      for (const [key, value] of Object.entries(node)) {
+        if (key === "$ref" && typeof value === "string") refs.push(value);
+        else walk(value);
+      }
+    };
+    walk(doc);
+    return refs.filter((ref) => {
+      let node: unknown = doc;
+      for (const segment of ref.slice(2).split("/")) {
+        node = (node as Record<string, unknown> | undefined)?.[segment];
+      }
+      return node === undefined;
+    });
+  }
+
+  describe("RPCs", () => {
+    // The generator used to read `publishers` and `consumers` only: an RPC
+    // left a queue channel with no message, no operation, and no schema.
+    it("documents an RPC as a receive operation with its reply, response and declared errors", async () => {
+      const queue = defineQueue("rpc.get-order", { onPoison: "drop" });
+      const contract = defineContract({
+        rpcs: {
+          getOrder: defineRpc(queue, {
+            request: defineMessage(z.object({ orderId: z.string() })),
+            response: defineMessage(z.object({ total: z.number() })),
+            errors: { NOT_FOUND: { data: z.object({ orderId: z.string() }) } },
+          }),
+        },
+      });
+
+      const doc = await new AsyncAPIGenerator().generate(
+        contract as unknown as ContractDefinition,
+        { info: { title: "RPC", version: "1.0.0" } },
+      );
+
+      expect(doc.operations?.["getOrder"]).toEqual({
+        action: "receive",
+        channel: { $ref: "#/channels/rpc.get-order" },
+        messages: [{ $ref: "#/channels/rpc.get-order/messages/getOrderRequest" }],
+        summary: "RPC on rpc.get-order",
+        bindings: { amqp: { bindingVersion: "0.3.0" } },
+        reply: {
+          address: { location: "$message.header#/replyTo" },
+          channel: { $ref: "#/channels/getOrder.reply" },
+          messages: [
+            { $ref: "#/channels/getOrder.reply/messages/getOrderResponse" },
+            { $ref: "#/channels/getOrder.reply/messages/getOrderError.NOT_FOUND" },
+          ],
+        },
+      });
+      const channels = doc.channels as unknown as Record<
+        string,
+        { address: string | null; messages: Record<string, Record<string, unknown>> }
+      >;
+      expect(channels["rpc.get-order"]?.messages["getOrderRequest"]?.["payload"]).toMatchObject({
+        properties: { orderId: { type: "string" } },
+      });
+      expect(channels["getOrder.reply"]?.address).toBeNull();
+      expect(channels["getOrder.reply"]?.messages["getOrderResponse"]?.["payload"]).toMatchObject({
+        properties: { total: { type: "number" } },
+      });
+      expect(channels["getOrder.reply"]?.messages["getOrderError.NOT_FOUND"]).toMatchObject({
+        // Core's constant, not a literal: the generator repeats the value.
+        headers: { properties: { [RPC_ERROR_CODE_HEADER]: { const: "NOT_FOUND" } } },
+        payload: {
+          properties: {
+            message: { type: "string" },
+            data: { properties: { orderId: { type: "string" } } },
+          },
+        },
+      });
+      expect(Object.keys(doc.components?.messages ?? {})).toEqual([
+        "getOrderRequest",
+        "getOrderResponse",
+        "getOrderError.NOT_FOUND",
+      ]);
+      expect(danglingRefs(doc)).toEqual([]);
+      await expect(new Parser().parse(JSON.stringify(doc))).resolves.toEqual(
+        expect.objectContaining({ diagnostics: [] }),
+      );
+    });
+  });
+
+  describe("names shared across namespaces", () => {
+    // RabbitMQ keeps queues and exchanges apart, and a contract its publishers
+    // and consumers; an AsyncAPI document has one map of channels and one of
+    // operations. The second of two same-named entries used to overwrite the
+    // first, leaving `$ref`s that pointed at nothing.
+    it("keeps both a queue and an exchange called the same, and a publisher and a consumer", async () => {
+      const exchange = defineExchange("orders");
+      const queue = defineQueue("orders", { onPoison: "drop" });
+      const message = defineMessage(z.object({ id: z.string() }));
+      const contract = defineContract({
+        publishers: {
+          orderCreated: definePublisher(exchange, message, { routingKey: "order.created" }),
+        },
+        consumers: { orderCreated: defineConsumer(queue, message) },
+        bindings: {
+          orders: defineQueueBinding(queue, exchange, { routingKey: "order.created" }),
+        },
+      });
+
+      const doc = await new AsyncAPIGenerator().generate(
+        contract as unknown as ContractDefinition,
+        { info: { title: "Shared names", version: "1.0.0" } },
+      );
+
+      const channels = doc.channels as unknown as Record<
+        string,
+        { bindings: { amqp: { is: string } } }
+      >;
+      expect(
+        Object.fromEntries(Object.entries(channels).map(([key, c]) => [key, c.bindings.amqp.is])),
+      ).toEqual({ orders: "queue", "orders.exchange": "routingKey" });
+      expect(
+        Object.fromEntries(
+          Object.entries(doc.operations ?? {}).map(([key, operation]) => [
+            key,
+            (operation as { action: string }).action,
+          ]),
+        ),
+      ).toEqual({ orderCreated: "send", "orderCreated.consume": "receive" });
+      expect(Object.keys(doc.components?.messages ?? {}).toSorted()).toEqual([
+        "orderCreated.consumeMessage",
+        "orderCreatedMessage",
+      ]);
+      expect(danglingRefs(doc)).toEqual([]);
+      await expect(new Parser().parse(JSON.stringify(doc))).resolves.toEqual(
+        expect.objectContaining({ diagnostics: [] }),
+      );
     });
   });
 });

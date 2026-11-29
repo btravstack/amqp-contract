@@ -132,6 +132,7 @@ Each invariant maps to a named guarding test — extend the mapping when you add
 42. **An RPC call ends at `timeoutMs` even while its request is still buffered** — `packages/client/src/rpc-timeout.spec.ts` ("timeoutMs is honoured while the request publish is still buffered").
 43. **A runtime dependency bump cannot merge without a changeset, and the `unthrown` peer range is the one the bundled `@unthrown/standard-schema` needs** (the catalog pins exact versions outside `packages/`, so a bump would otherwise pass the Changeset job and never be released) — `packages/core/src/runtime-dependencies.spec.ts`.
 44. **A declared `headers` schema is enforced where the message is published, not only where it is consumed** (a publish or an RPC request with headers the schema rejects is `Err(MessageValidationError)` and nothing is sent; the broker would confirm it and every worker dead-letter it) — `packages/client/src/header-validation.spec.ts`.
+45. **Every `$ref` in a generated AsyncAPI document resolves, and every RPC is in it** (a queue and an exchange, or a publisher and a consumer, sharing a name keep both entries; an RPC is a `receive` operation with a `reply`) — `packages/asyncapi/src/index.spec.ts` ("RPCs", "names shared across namespaces").
 
 ## Workflow rules for agents
 

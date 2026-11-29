@@ -6,6 +6,7 @@ import type {
   MessageDefinition,
   QueueBindingDefinition,
   QueueDefinition,
+  RpcErrorDefinition,
 } from "@amqp-contract/contract";
 import { extractConsumer } from "@amqp-contract/contract/internal";
 import {
@@ -17,6 +18,14 @@ import {
   type OperationsObject,
 } from "@asyncapi/parser/esm/spec-types/v3.js";
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec";
+
+/**
+ * The header a worker's RPC error reply carries its code in. Core owns it
+ * (`RPC_ERROR_CODE_HEADER`); this package depends on the contract only, so the
+ * value is repeated here and the RPC test in `index.spec.ts` keeps the two
+ * equal.
+ */
+const RPC_ERROR_CODE_HEADER = "x-amqp-contract-error-code";
 
 /** A JSON Schema document (or boolean schema), as produced by a schema converter. */
 type JSONSchema = object | boolean;
@@ -200,140 +209,175 @@ export class AsyncAPIGenerator {
     const convertedOperations: OperationsObject = {};
     const convertedMessages: MessagesObject = {};
 
-    // First, collect all messages from publishers and consumers
-    const publisherMessages = new Map<string, { message: MessageDefinition; channelKey: string }>();
-    const consumerMessages = new Map<string, { message: MessageDefinition; channelKey: string }>();
+    // An AsyncAPI document has one map of channels and one of operations,
+    // while RabbitMQ keeps queues and exchanges — and a contract its
+    // publishers, consumers and RPCs — in separate namespaces. The first to
+    // claim a name keeps it; a later one gets a suffix, so nothing is
+    // overwritten and every `$ref` resolves.
+    const claimIn =
+      (taken: Set<string>) =>
+      (name: string, suffix: string): string => {
+        let key = name;
+        while (taken.has(key)) key = `${key}.${suffix}`;
+        taken.add(key);
+        return key;
+      };
+    const claimChannel = claimIn(new Set());
+    const claimOperation = claimIn(new Set());
+    const keysOf = (
+      entries: Record<string, unknown> | undefined,
+      claim: (name: string, suffix: string) => string,
+      suffix: string,
+    ): Map<string, string> =>
+      new Map(Object.keys(entries ?? {}).map((name) => [name, claim(name, suffix)]));
+    const queueChannels = keysOf(contract.queues, claimChannel, "queue");
+    const exchangeChannels = keysOf(contract.exchanges, claimChannel, "exchange");
+    const publisherOperations = keysOf(contract.publishers, claimOperation, "publish");
+    const consumerOperations = keysOf(contract.consumers, claimOperation, "consume");
+    const rpcOperations = keysOf(contract.rpcs, claimOperation, "rpc");
+    const channelOfQueue = (queue: QueueDefinition): string => {
+      const name = this.getQueueName(queue, contract);
+      return queueChannels.get(name) ?? name;
+    };
+    const channelOfExchange = (exchange: ExchangeDefinition): string => {
+      const name = this.getExchangeName(exchange, contract);
+      return exchangeChannels.get(name) ?? name;
+    };
 
-    // Collect messages from publishers
-    if (contract.publishers) {
-      for (const [publisherName, publisher] of Object.entries(contract.publishers)) {
-        const channelKey = this.getExchangeName(publisher.exchange, contract);
-        publisherMessages.set(publisherName, { message: publisher.message, channelKey });
-      }
+    // What each channel carries: a queue its consumers' messages and its RPCs'
+    // requests, an exchange its publishers' messages.
+    const messagesByChannel = new Map<string, Array<[string, MessageDefinition]>>();
+    const carry = (channel: string, messageName: string, message: MessageDefinition): void => {
+      messagesByChannel.set(channel, [
+        ...(messagesByChannel.get(channel) ?? []),
+        [messageName, message],
+      ]);
+    };
+    for (const [name, publisher] of Object.entries(contract.publishers ?? {})) {
+      carry(
+        channelOfExchange(publisher.exchange),
+        `${publisherOperations.get(name)}Message`,
+        publisher.message,
+      );
     }
-
-    // Collect messages from consumers
-    if (contract.consumers) {
-      for (const [consumerName, consumerEntry] of Object.entries(contract.consumers)) {
-        const consumer = extractConsumer(consumerEntry);
-        const queue = consumer.queue;
-        const channelKey = this.getQueueName(queue, contract);
-        consumerMessages.set(consumerName, { message: consumer.message, channelKey });
-      }
+    for (const [name, consumerEntry] of Object.entries(contract.consumers ?? {})) {
+      const consumer = extractConsumer(consumerEntry);
+      carry(
+        channelOfQueue(consumer.queue),
+        `${consumerOperations.get(name)}Message`,
+        consumer.message,
+      );
     }
-
-    // Generate channels from queues with their messages
-    if (contract.queues) {
-      for (const [queueName, queueEntry] of Object.entries(contract.queues)) {
-        const queue = queueEntry;
-        const channelMessages: MessagesObject = {};
-
-        // Add messages from consumers that reference this queue
-        for (const [consumerName, { message, channelKey }] of consumerMessages) {
-          if (channelKey === queueName) {
-            const messageName = `${consumerName}Message`;
-            // Convert once and share: the channel entry and the components
-            // entry are the same document.
-            const converted = await this.convertMessage(message);
-            channelMessages[messageName] = converted;
-            convertedMessages[messageName] = converted;
-          }
-        }
-
-        // Find bindings for this queue
-        const queueBindings = this.getQueueBindings(queue, contract);
-        const channel: ChannelObject = {
-          ...this.queueToChannel(queue, queueBindings),
-        };
-
-        if (Object.keys(channelMessages).length > 0) {
-          channel.messages = channelMessages;
-        }
-
-        convertedChannels[queueName] = channel;
-      }
+    for (const [name, rpc] of Object.entries(contract.rpcs ?? {})) {
+      carry(channelOfQueue(rpc.queue), `${rpcOperations.get(name)}Request`, rpc.request);
     }
-
-    // Generate channels from exchanges with their messages
-    if (contract.exchanges) {
-      for (const [exchangeName, exchange] of Object.entries(contract.exchanges)) {
-        const channelMessages: MessagesObject = {};
-
-        // Add messages from publishers that reference this exchange
-        for (const [publisherName, { message, channelKey }] of publisherMessages) {
-          if (channelKey === exchangeName) {
-            const messageName = `${publisherName}Message`;
-            const converted = await this.convertMessage(message);
-            channelMessages[messageName] = converted;
-            convertedMessages[messageName] = converted;
-          }
-        }
-
-        const channel: ChannelObject = {
-          ...this.exchangeToChannel(exchange, contract),
-        };
-
-        if (Object.keys(channelMessages).length > 0) {
-          channel.messages = channelMessages;
-        }
-
-        convertedChannels[exchangeName] = channel;
+    const addChannel = async (key: string, channel: ChannelObject): Promise<void> => {
+      const channelMessages: MessagesObject = {};
+      for (const [messageName, message] of messagesByChannel.get(key) ?? []) {
+        // Convert once and share: the channel entry and the components entry
+        // are the same document.
+        const converted = await this.convertMessage(message);
+        channelMessages[messageName] = converted;
+        convertedMessages[messageName] = converted;
       }
+      if (Object.keys(channelMessages).length > 0) {
+        channel.messages = channelMessages;
+      }
+      convertedChannels[key] = channel;
+    };
+
+    for (const [queueName, queue] of Object.entries(contract.queues ?? {})) {
+      await addChannel(
+        queueChannels.get(queueName) ?? queueName,
+        this.queueToChannel(queue, this.getQueueBindings(queue, contract)),
+      );
+    }
+    for (const [exchangeName, exchange] of Object.entries(contract.exchanges ?? {})) {
+      await addChannel(
+        exchangeChannels.get(exchangeName) ?? exchangeName,
+        this.exchangeToChannel(exchange, contract),
+      );
     }
 
     // Generate publish operations from publishers
-    if (contract.publishers) {
-      for (const [publisherName, publisher] of Object.entries(contract.publishers)) {
-        const exchangeName = this.getExchangeName(publisher.exchange, contract);
-        const messageName = `${publisherName}Message`;
-
-        // Build operation without type assertion
-        if (publisher.routingKey) {
-          convertedOperations[publisherName] = {
-            action: "send",
-            channel: { $ref: `#/channels/${exchangeName}` },
-            messages: [{ $ref: `#/channels/${exchangeName}/messages/${messageName}` }],
-            summary: `Publish to ${publisher.exchange.name}`,
-            description: `Routing key: ${publisher.routingKey}`,
-            bindings: {
-              amqp: {
-                cc: [publisher.routingKey],
-                deliveryMode: 2, // Persistent by default
-                bindingVersion: "0.3.0",
-              } as Record<string, unknown>,
-            },
-          };
-        } else {
-          convertedOperations[publisherName] = {
-            action: "send",
-            channel: { $ref: `#/channels/${exchangeName}` },
-            messages: [{ $ref: `#/channels/${exchangeName}/messages/${messageName}` }],
-            summary: `Publish to ${publisher.exchange.name}`,
-          };
-        }
-      }
-    }
-
-    // Generate receive operations from consumers
-    if (contract.consumers) {
-      for (const [consumerName, consumerEntry] of Object.entries(contract.consumers)) {
-        const consumer = extractConsumer(consumerEntry);
-        const queue = consumer.queue;
-        const queueName = this.getQueueName(queue, contract);
-        const messageName = `${consumerName}Message`;
-
-        convertedOperations[consumerName] = {
-          action: "receive",
-          channel: { $ref: `#/channels/${queueName}` },
-          messages: [{ $ref: `#/channels/${queueName}/messages/${messageName}` }],
-          summary: `Consume from ${queue.name}`,
+    for (const [publisherName, publisher] of Object.entries(contract.publishers ?? {})) {
+      const operation = publisherOperations.get(publisherName) ?? publisherName;
+      const channel = channelOfExchange(publisher.exchange);
+      convertedOperations[operation] = {
+        action: "send",
+        channel: { $ref: `#/channels/${channel}` },
+        messages: [{ $ref: `#/channels/${channel}/messages/${operation}Message` }],
+        summary: `Publish to ${publisher.exchange.name}`,
+        ...(publisher.routingKey && {
+          description: `Routing key: ${publisher.routingKey}`,
           bindings: {
             amqp: {
+              cc: [publisher.routingKey],
+              deliveryMode: 2, // Persistent by default
               bindingVersion: "0.3.0",
             } as Record<string, unknown>,
           },
-        };
+        }),
+      };
+    }
+
+    // Generate receive operations from consumers
+    for (const [consumerName, consumerEntry] of Object.entries(contract.consumers ?? {})) {
+      const { queue } = extractConsumer(consumerEntry);
+      const operation = consumerOperations.get(consumerName) ?? consumerName;
+      const channel = channelOfQueue(queue);
+      convertedOperations[operation] = {
+        action: "receive",
+        channel: { $ref: `#/channels/${channel}` },
+        messages: [{ $ref: `#/channels/${channel}/messages/${operation}Message` }],
+        summary: `Consume from ${queue.name}`,
+        bindings: {
+          amqp: {
+            bindingVersion: "0.3.0",
+          } as Record<string, unknown>,
+        },
+      };
+    }
+
+    // An RPC is a receive operation with a reply. The reply has no address of
+    // its own: the worker publishes it to the request's `replyTo` (RabbitMQ
+    // direct reply-to), so the reply channel is address-less and the operation
+    // says where the address comes from.
+    for (const [rpcName, rpc] of Object.entries(contract.rpcs ?? {})) {
+      const operation = rpcOperations.get(rpcName) ?? rpcName;
+      const channel = channelOfQueue(rpc.queue);
+      const replyChannel = claimChannel(`${operation}.reply`, "channel");
+      const replyMessages: MessagesObject = {
+        [`${operation}Response`]: await this.convertMessage(rpc.response),
+      };
+      for (const [code, definition] of Object.entries(rpc.errors ?? {})) {
+        replyMessages[`${operation}Error.${code.replace(/[^\w.-]/g, "_")}`] =
+          await this.convertRpcError(code, definition);
       }
+      Object.assign(convertedMessages, replyMessages);
+      convertedChannels[replyChannel] = {
+        address: null,
+        description: `Replies to ${rpcName}: published to the request's replyTo address (RabbitMQ direct reply-to) and matched to it by correlationId.`,
+        messages: replyMessages,
+      };
+      convertedOperations[operation] = {
+        action: "receive",
+        channel: { $ref: `#/channels/${channel}` },
+        messages: [{ $ref: `#/channels/${channel}/messages/${operation}Request` }],
+        summary: `RPC on ${rpc.queue.name}`,
+        bindings: {
+          amqp: {
+            bindingVersion: "0.3.0",
+          } as Record<string, unknown>,
+        },
+        reply: {
+          address: { location: "$message.header#/replyTo" },
+          channel: { $ref: `#/channels/${replyChannel}` },
+          messages: Object.keys(replyMessages).map((name) => ({
+            $ref: `#/channels/${replyChannel}/messages/${name}`,
+          })),
+        },
+      };
     }
 
     return {
@@ -345,6 +389,31 @@ export class AsyncAPIGenerator {
         messages: convertedMessages,
       },
     };
+  }
+
+  /**
+   * The reply a worker publishes for a declared RPC error: the code in the
+   * `x-amqp-contract-error-code` header, `{ message, data }` as the body.
+   */
+  private async convertRpcError(
+    code: string,
+    definition: RpcErrorDefinition,
+  ): Promise<MessageObject> {
+    const data = definition.data ? await this.convertSchema(definition.data) : undefined;
+    return {
+      contentType: "application/json",
+      headers: {
+        type: "object",
+        properties: { [RPC_ERROR_CODE_HEADER]: { type: "string", const: code } },
+        required: [RPC_ERROR_CODE_HEADER],
+      },
+      payload: {
+        type: "object",
+        properties: { message: { type: "string" }, ...(data && { data }) },
+        required: ["message"],
+      },
+      ...(definition.message && { summary: definition.message }),
+    } as MessageObject;
   }
 
   /**

@@ -60,6 +60,7 @@
     "@standard-schema/spec": "catalog:"
   },
   "devDependencies": {
+    "@amqp-contract/core": "workspace:*",
     "@arethetypeswrong/cli": "catalog:",
     "@asyncapi/parser": "catalog:",
     "@btravstack/tsconfig": "catalog:",

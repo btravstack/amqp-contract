@@ -170,6 +170,14 @@ npx @asyncapi/cli generate fromTemplate asyncapi.json @asyncapi/python-paho-temp
 
 Codegen is also the practical answer to "how do non-TypeScript services join in?" — they get generated types from the same source of truth, though not the runtime validation.
 
+## Read RPCs
+
+Each entry under `rpcs` becomes a `receive` operation on its request queue, with an AsyncAPI `reply`: the response message, plus one message per declared error (its code in the `x-amqp-contract-error-code` header, `{ message, data }` as the body). The reply channel has no address — the worker publishes to the request's `replyTo`, which the operation states as `$message.header#/replyTo`.
+
+## Names shared between a queue and an exchange
+
+An AsyncAPI document has one map of channels and one of operations; RabbitMQ and the contract keep several. Keys are your names as written. Only when two share one does the later get a suffix: an exchange named like a queue is keyed `<name>.exchange`, a consumer named like a publisher `<name>.consume`, an RPC named like a publisher `<name>.rpc`. Every `$ref` follows.
+
 ## Read cross-domain routing
 
 Bridge exchanges appear on both channels, with a readable summary in the description and structure under `x-amqp-exchange-bindings`. See [bridge domains](/how-to/bridge-domains#see-bridges-in-the-asyncapi-document).
