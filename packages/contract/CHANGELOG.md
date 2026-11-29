@@ -8,7 +8,7 @@ No changes in this release.
 
 ### Major Changes
 
-- 9222c06: Adopt unthrown v5 (beta): error combinators and `match`'s `err` handler now take a ts-pattern matcher callback; peer bumped to `^5.0.0-beta.3`.
+- 9222c06: Adopt unthrown v5 (beta): error combinators and `match`'s `err` handler now take a ts-pattern matcher callback; peer bumped to `^5.0.0-beta.3`. _(Written during the beta. As released: the handler key is `errCases` — see the error-model reference — and the peer is a stable `unthrown` 5.x.)_
 - 22ea72b: `defineContract` now throws when a consumed queue has no dead-letter exchange,
   because such a queue silently discards every message its handler rejects.
   Declared-but-unconsumed queues (including dead-letter queues themselves) are not
