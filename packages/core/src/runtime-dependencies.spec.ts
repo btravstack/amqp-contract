@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
@@ -21,6 +21,8 @@ describe("published runtime dependencies", () => {
   it("INVARIANT: a runtime dependency bump needs this list updated, and a changeset with it", () => {
     const installed: Record<string, string> = {};
     for (const name of readdirSync(packagesDir)) {
+      // Not everything under packages/ is a package (.DS_Store, say).
+      if (!existsSync(`${packagesDir}${name}/package.json`)) continue;
       for (const [dependency, range] of Object.entries(manifest(name).dependencies ?? {})) {
         if (range !== "catalog:") continue;
         installed[dependency] = manifest(`${name}/node_modules/${dependency}`).version;
