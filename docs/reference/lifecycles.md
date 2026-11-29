@@ -16,7 +16,7 @@ stateDiagram-v2
   [*] --> connecting: create()
   connecting --> ready: channel connected
   ready --> channel_lost: broker closed the channel, connection still up
-  channel_lost --> ready: connection reconnected
+  channel_lost --> ready: the client reconnected the connection
   channel_lost --> closed: close()
   connecting --> setup_failed: broker refused the topology
   ready --> closed: close()
@@ -30,10 +30,10 @@ stateDiagram-v2
 | `connecting`   | `create()` is pending                                                        | you have no instance yet                                                         | —                    |
 | `setup-failed` | `create()` answers `Defect(TechnicalError)`, after closing it                | you have no instance                                                             | —                    |
 | `ready`        | `create()` answered `Ok(client)`                                             | sent; buffered up to `publishTimeoutMs` while the connection is down             | the connection's own |
-| `channel-lost` | the broker closed the channel on its own (a 406, a consumer timeout)         | buffered up to `publishTimeoutMs`, then `Err(PublishError)`; nothing is consumed | `false`              |
+| `channel-lost` | the broker closed the channel and the connection stayed up                   | buffered up to `publishTimeoutMs`, then `Err(PublishError)`; nothing is consumed | `false`              |
 | `closed`       | `close()`, or a `create()` that failed (`Err(ConnectionError)` on a timeout) | `Err(PublishError)`, reason `"channel-closed"`, at once                          | `false`              |
 
-`channel-lost` is the one state that does not heal on its own while the connection stays up: amqp-connection-manager opens a channel only when the connection (re)connects. The client logs it at `error` and `isConnected()` turns `false`, so restart a process whose `isConnected()` stays `false` — see [wire health checks](/how-to/run-in-production#wire-health-checks).
+The broker closes a channel for a protocol error (a `406`, a publish to a missing exchange) or a handler that outlives `consumer_timeout`. Usually the connection goes down with it and is re-established, channel included — the client stays `ready` throughout. `channel-lost` is the other case: something listens for the channel's `error` event (a `channelOptions.setup` that logs it, say), so the connection survives with no channel on it, and amqp-connection-manager opens a channel only when the connection (re)connects. The client logs it at `error` and reconnects the connection itself — after 1 second, doubling up to 30 while new channels keep being closed. Every channel on that connection reconnects with it.
 
 `ready` covers an outage: amqp-connection-manager reconnects on its own, `isConnected()` reports `false` meanwhile, and the client stays `ready`. `closed` is terminal — a closed client is never reopened, and a second `close()` returns the first one's result. Create a new client instead.
 
