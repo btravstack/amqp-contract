@@ -121,6 +121,38 @@ describe("TypedAmqpWorker.create cleanup", () => {
     expect(_internal_getConnectionCount()).toBe(0);
   });
 
+  // The constructor only unwraps a tuple of exactly two; any other array was
+  // stored whole and called as the handler, so every delivery defected.
+  it.for([
+    { label: "one element", entry: [() => OkAsync(undefined)] },
+    { label: "three elements", entry: [() => OkAsync(undefined), {}, {}] },
+  ])("fails fast on a handler tuple of $label", async ({ entry }) => {
+    const contract = defineContract({
+      consumers: {
+        processOrder: defineConsumer(
+          defineQueue("orders", {
+            type: "classic",
+            durable: false,
+            deadLetter: { exchange: ordersDlx },
+          }),
+          defineMessage(z.object({ orderId: z.string() })),
+        ),
+      },
+      queues: { ordersDlq },
+      bindings: { ordersDlqBinding: defineQueueBinding(ordersDlq, ordersDlx, { routingKey: "#" }) },
+    });
+
+    const result = await TypedAmqpWorker.create({
+      contract,
+      handlers: { processOrder: entry } as never,
+      urls: ["amqp://localhost:1"],
+      connectTimeoutMs: 200,
+    });
+
+    expect(result).toBeDefectWith(expect.objectContaining({ constructor: TechnicalError }));
+    expect(_internal_getConnectionCount()).toBe(0);
+  });
+
   it("returns a Defect (does not throw) when handlers is missing entirely", async () => {
     const contract: ContractDefinition = {};
 
