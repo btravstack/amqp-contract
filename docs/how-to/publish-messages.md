@@ -133,7 +133,7 @@ await client.publish(
 );
 ```
 
-Headers are **not** validated on publish — only the payload is. If the message declares a headers schema, it is enforced by the _consumer_, and a mismatch dead-letters the message there rather than failing the publish here. Treat the headers schema as part of the contract and keep the two in step yourself.
+If the message declares a headers schema, the headers you send — these, or the ones in `defaultPublishOptions` — are checked against it before anything is published, and a mismatch is an `Err(MessageValidationError)`, exactly like an invalid payload. They are checked, not rewritten: the headers go out as you gave them, extra ones included. The consumer enforces the same schema on arrival.
 
 ## Set AMQP properties
 

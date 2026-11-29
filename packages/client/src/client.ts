@@ -501,9 +501,15 @@ export class TypedAmqpClient<TContract extends ContractDefinition> {
     // Interceptors wrap validation + publish; telemetry stays outermost so
     // the span covers interceptor work too.
     const terminal = (args: PublishInterceptorArgs): AsyncResult<void, ClientPublishError> =>
-      validateMessage(args.message).flatMap((validatedMessage) =>
-        publishMessage(validatedMessage, args.options),
-      );
+      validateMessage(args.message)
+        .flatTap(() =>
+          this.validateHeaders(
+            publisher.message.headers,
+            { ...this.defaultPublishOptions, ...args.options }.headers,
+            String(publisherName),
+          ),
+        )
+        .flatMap((validatedMessage) => publishMessage(validatedMessage, args.options));
 
     // Explicit type arguments: TArgs must be the wire-level interceptor shape
     // (message: unknown), not the narrower type inferred from this literal.
@@ -729,6 +735,13 @@ export class TypedAmqpClient<TContract extends ContractDefinition> {
     // `callResultAsync`, so `timeoutMs` and `close()` end a call whose request
     // is still sitting in the channel's buffer (up to `publishTimeoutMs`).
     void validateRequest()
+      .flatTap(() =>
+        this.validateHeaders(
+          rpc.request.headers,
+          { ...this.defaultPublishOptions, ...options.publishOptions }.headers,
+          rpcName,
+        ),
+      )
       .flatMap((validated) => publishRequest(validated))
       .then((sent) => {
         if (!sent.isOk()) settle(sent);
@@ -765,6 +778,24 @@ export class TypedAmqpClient<TContract extends ContractDefinition> {
       : OkAsync(undefined);
 
     return cancelReply.flatMap(() => this.amqpClient.close());
+  }
+
+  /**
+   * Check the headers a publish is about to send against the message's
+   * `headers` schema, when it declares one — the worker enforces the same
+   * schema on arrival, where a mismatch can only dead-letter the message. The
+   * headers are checked, not replaced: what the caller gave is what is sent.
+   */
+  private validateHeaders(
+    schema: StandardSchemaV1 | undefined,
+    headers: unknown,
+    name: string,
+  ): AsyncResult<unknown, MessageValidationError> {
+    if (schema === undefined) return OkAsync(undefined);
+    return fromSchemaAsync(schema)(headers ?? {}).mapErrCases((matcher) =>
+      // oxlint-disable-next-line unthrown/no-catch-all-pattern -- SchemaIssues is a single non-union error type
+      matcher.with(P._, (issues) => new MessageValidationError(name, issues)),
+    );
   }
 
   /**
