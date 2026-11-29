@@ -1,6 +1,12 @@
 name: "Setup Node.js and pnpm"
 description: "Setup Node.js and pnpm, install dependencies"
 
+inputs:
+  node-version:
+    description: 'Node version to install; "" (the default) reads .node-version.'
+    required: false
+    default: ""
+
 runs:
   using: "composite"
   steps:
@@ -10,6 +16,8 @@ runs:
     - name: Setup Node.js
       uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
+        # setup-node ignores an empty node-version and falls back to the file.
+        node-version: ${{ inputs.node-version }}
         node-version-file: .node-version
         cache: pnpm
 
