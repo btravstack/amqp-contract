@@ -1266,6 +1266,58 @@ describe("Worker Retry Mechanism", () => {
     });
   });
 
+  describe("Headers too large for a retry copy", () => {
+    it("INVARIANT: a message whose headers leave no room for the retry headers is dead-lettered, not requeued forever", async ({
+      workerFactory,
+      amqpChannel,
+    }) => {
+      // GIVEN a retrying queue, and a message whose headers fit amqplib's
+      // 64 KiB encoding buffer — until the worker adds its own
+      const exchange = defineExchange("big-headers-exchange", { durable: false });
+      const dlx = defineExchange("big-headers-dlx", { durable: false });
+      const dlq = defineQueue("big-headers-dlq", { type: "classic", durable: false });
+      const queue = defineQueue("big-headers-queue", {
+        type: "classic",
+        durable: false,
+        deadLetter: { exchange: dlx, routingKey: "dead" },
+        retry: { mode: "ttl-backoff", maxRetries: 3, initialDelayMs: 100, jitter: false },
+      });
+      const event = defineEventPublisher(exchange, defineMessage(z.object({ id: z.string() })), {
+        routingKey: "big.headers",
+      });
+      const contract = defineContract({
+        publishers: { event },
+        consumers: { handle: defineEventConsumer(event, queue) },
+        queues: { dlq },
+        bindings: { dlqBinding: defineQueueBinding(dlq, dlx, { routingKey: "dead" }) },
+      });
+      let handlerCalls = 0;
+      await workerFactory(contract, {
+        handle: () => {
+          handlerCalls++;
+          return ErrAsync(new RetryableError("e".repeat(1_000)));
+        },
+      });
+
+      // WHEN it fails with a retryable error
+      amqpChannel.publish(exchange.name, "big.headers", Buffer.from(JSON.stringify({ id: "1" })), {
+        contentType: "application/json",
+        headers: { "x-big": "a".repeat(65_000) },
+      });
+
+      // THEN it reaches the DLQ at once, after one handler run
+      const dead = await vi.waitFor(
+        async () => {
+          const msg = await amqpChannel.get(dlq.name, { noAck: true });
+          if (!msg) throw new Error("not dead-lettered yet");
+          return msg;
+        },
+        { timeout: 5_000 },
+      );
+      expect([handlerCalls, dead.properties.headers?.["x-retry-count"]]).toEqual([1, undefined]);
+    });
+  });
+
   describe("Validation failures bypass the retry pipeline", () => {
     it("INVARIANT: an invalid payload on a retry-configured queue goes straight to the DLQ with zero retries", async ({
       workerFactory,
