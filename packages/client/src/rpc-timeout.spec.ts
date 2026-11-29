@@ -144,6 +144,44 @@ describe("RPC timeout vs slow reply validation", () => {
     await client.close().get();
   });
 
+  it("close() cancels a call whose reply is still being validated, and leaves no timer behind", async () => {
+    const client = await TypedAmqpClient.create({
+      contract: makeContract(neverSettlingSchema),
+      urls: ["amqp://localhost"],
+    }).getOrThrow();
+
+    const pending = client.call("calculate", { a: 1, b: 2 }, { timeoutMs: 60_000 });
+    await vi.waitFor(() => expect(wrapper().publish).toHaveBeenCalledTimes(1));
+    replyCallback()(replyMessage(publishedCorrelationId(), { sum: 3 }));
+
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+    await client.close().get();
+
+    // Without the cancel this would sit until the 60s budget, and the armed
+    // timer would hold the process open that long after close().
+    expect(await pending).toBeErrTagged("@amqp-contract/RpcCancelledError");
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+    clearTimeoutSpy.mockRestore();
+  });
+
+  // With the broker unreachable the request sits in the channel's buffer up
+  // to publishTimeoutMs (30s by default): the caller's own budget must win.
+  it("INVARIANT: timeoutMs is honoured while the request publish is still buffered", async () => {
+    const client = await TypedAmqpClient.create({
+      contract: makeContract(z.object({ sum: z.number() })),
+      urls: ["amqp://localhost"],
+    }).getOrThrow();
+    wrapper().publish.mockImplementationOnce(() => new Promise(() => {}));
+
+    const startedAt = Date.now();
+    const result = await client.call("calculate", { a: 1, b: 2 }, { timeoutMs: 100 });
+
+    expect(result).toBeErrTagged("@amqp-contract/RpcTimeoutError");
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+
+    await client.close().get();
+  });
+
   it("resolves Ok when the reply validates normally (control)", async () => {
     const client = await TypedAmqpClient.create({
       contract: makeContract(z.object({ sum: z.number() })),

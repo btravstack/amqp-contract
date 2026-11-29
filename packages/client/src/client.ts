@@ -80,6 +80,15 @@ const DIRECT_REPLY_TO = "amq.rabbitmq.reply-to";
 /**
  * In-flight RPC call tracked by `TypedAmqpClient`. The reply consumer
  * looks up entries by `correlationId` when responses arrive.
+ *
+ * ```text
+ * awaiting-reply ──reply──▶ validating-reply ──validated──┐
+ *       │                          │                      ├──▶ settled
+ *       └── timeout · close() · request invalid or unsent ─┘
+ * ```
+ *
+ * An entry stays in the map for both live phases and leaves it only when
+ * settled, so `close()` and the timeout reach a call in either one.
  */
 type PendingCall = {
   rpcName: string;
@@ -91,13 +100,13 @@ type PendingCall = {
    * {@link TechnicalError} cause).
    */
   rpcErrorSchemas?: RpcErrorMap | undefined;
-  resolve: (
-    result: Result<
-      unknown,
-      MessageValidationError | RpcTimeoutError | RpcCancelledError | RpcError
-    >,
-  ) => void;
-  timer: ReturnType<typeof setTimeout>;
+  /** A reply is accepted only while `awaiting-reply`; a second one is late. */
+  phase: "awaiting-reply" | "validating-reply";
+  /**
+   * The one way a call ends: clear its timer, drop its entry, resolve the
+   * caller. Only the first call has an effect.
+   */
+  settle: (result: Result<unknown, InterceptorCallError>) => void;
 };
 
 /**
@@ -112,9 +121,6 @@ export type PublishOptions = AmqpPublishOptions & {
   compression?: CompressionAlgorithm | undefined;
 };
 
-/**
- * Options for creating a client
- */
 /**
  * Options for creating a client. The connection comes from `urls` (dialled
  * and pooled — in a pool of its own, never shared with a worker) or from an
@@ -177,8 +183,9 @@ export type CreateClientOptions<TContract extends ContractDefinition> = Connecti
    * bindings, transitively), every queue reachable that way with its binding,
    * and the RPC request queues — so a message published before the worker
    * started is kept, not dropped. Those queues get the worker's exact
-   * arguments but none of its infrastructure (no dead-letter exchange, no
-   * retry wait queues); unrelated and exclusive queues are never touched.
+   * arguments and their dead-letter path (the dead-letter exchange, the
+   * queues bound to it and those bindings), but no retry wait queues;
+   * unrelated and exclusive queues are never touched.
    *
    * - `"assert"` (default) — declare them.
    * - `"passive"` — only check they exist; `create()` fails if one is missing.
@@ -212,8 +219,8 @@ export type CallOptions = {
  */
 export class TypedAmqpClient<TContract extends ContractDefinition> {
   /**
-   * In-flight RPC calls keyed by `correlationId`. Cleared when a reply is
-   * received, when the call times out, or when the client is closed.
+   * In-flight RPC calls keyed by `correlationId`. An entry is removed when
+   * its call settles: reply validated, timeout, failed publish, or `close()`.
    */
   private readonly pendingCalls = new Map<string, PendingCall>();
 
@@ -262,7 +269,7 @@ export class TypedAmqpClient<TContract extends ContractDefinition> {
       () =>
         new TypedAmqpClient(
           contract,
-          // Scoped to what a publisher needs: queues are the worker's.
+          // Scoped to what a publisher needs to route and retain a message.
           new AmqpClient(publisherTopology(contract), {
             urls: options.urls,
             connectionOptions: options.connectionOptions,
@@ -325,7 +332,7 @@ export class TypedAmqpClient<TContract extends ContractDefinition> {
       return;
     }
     const pending = this.pendingCalls.get(correlationId);
-    if (!pending) {
+    if (!pending || pending.phase !== "awaiting-reply") {
       this.logger?.warn(
         "Received RPC reply for unknown correlationId (caller already timed out or cancelled)",
         { correlationId },
@@ -333,18 +340,13 @@ export class TypedAmqpClient<TContract extends ContractDefinition> {
       recordLateRpcReply(this.telemetry, "unknown-correlation-id");
       return;
     }
-    // Remove the entry so a duplicate reply is treated as late, but keep the
-    // caller's timer armed: the schema validation below is asynchronous, and
+    // Move on a phase so a duplicate reply is treated as late, but keep the
+    // entry and its timer: the schema validation below is asynchronous, and
     // a slow (or never-settling) validator must not extend the caller's
-    // `timeoutMs` budget. The timer is cleared only when the final result is
-    // delivered; if validation is still pending when it fires, the caller
-    // resolves Err(RpcTimeoutError) and the eventual validation outcome is
-    // dropped (promise resolution is idempotent).
-    this.pendingCalls.delete(correlationId);
-    const settle: PendingCall["resolve"] = (result) => {
-      clearTimeout(pending.timer);
-      pending.resolve(result);
-    };
+    // `timeoutMs` budget, nor outlive `close()`. If either ends the call
+    // first, the eventual validation outcome is dropped (`settle` is
+    // idempotent).
+    pending.phase = "validating-reply";
 
     // The same codec as the worker's inbound path: an undecodable or
     // oversized reply is an unexpected infrastructure fault (a Defect).
@@ -364,7 +366,7 @@ export class TypedAmqpClient<TContract extends ContractDefinition> {
               matcher.with(P._, (issues) => new MessageValidationError(pending.rpcName, issues)),
             ),
       )
-      .then((result) => settle(result));
+      .then((result) => pending.settle(result));
   }
 
   /**
@@ -657,21 +659,23 @@ export class TypedAmqpClient<TContract extends ContractDefinition> {
       resolveCall = settle;
     });
 
-    const timer = setTimeout(() => {
-      // No `has` guard: a reply may have removed the entry already yet still
-      // be stuck in async response validation — the timer is the caller's
-      // hard budget either way. Resolving is idempotent, so if the reply
-      // settled first this is a no-op.
+    const settle: PendingCall["settle"] = (result) => {
+      clearTimeout(timer);
       this.pendingCalls.delete(correlationId);
-      resolveCall(Err(new RpcTimeoutError(rpcName, options.timeoutMs)));
-    }, options.timeoutMs);
+      resolveCall(result);
+    };
+    // The caller's hard budget, whichever phase the call is in when it fires.
+    const timer = setTimeout(
+      () => settle(Err(new RpcTimeoutError(rpcName, options.timeoutMs))),
+      options.timeoutMs,
+    );
 
     this.pendingCalls.set(correlationId, {
       rpcName,
       responseSchema,
       rpcErrorSchemas: rpc.errors,
-      resolve: resolveCall as PendingCall["resolve"],
-      timer,
+      phase: "awaiting-reply",
+      settle,
     });
 
     // `fromSchemaAsync` owns the validation boundary: schema issues surface as
@@ -720,20 +724,16 @@ export class TypedAmqpClient<TContract extends ContractDefinition> {
       );
     };
 
-    return validateRequest()
+    // A request that fails its schema or is not confirmed ends the call; a
+    // confirmed one leaves it waiting for its reply. Either way the answer is
+    // `callResultAsync`, so `timeoutMs` and `close()` end a call whose request
+    // is still sitting in the channel's buffer (up to `publishTimeoutMs`).
+    void validateRequest()
       .flatMap((validated) => publishRequest(validated))
-      .flatMap(() => callResultAsync)
-      .tapFailure(() => {
-        // Preflight failure (invalid timeout, request validation, or publish)
-        // leaves the pending entry + timer alive — clean both up on ANY failure,
-        // modeled `Err` or infrastructure `Defect`. Timer-fired and
-        // reply-resolved failures have already cleared the entry, so the
-        // `.has()` check guards against double cleanup.
-        if (this.pendingCalls.has(correlationId)) {
-          clearTimeout(timer);
-          this.pendingCalls.delete(correlationId);
-        }
+      .then((sent) => {
+        if (!sent.isOk()) settle(sent);
       });
+    return callResultAsync;
   }
 
   /**
@@ -751,11 +751,9 @@ export class TypedAmqpClient<TContract extends ContractDefinition> {
    */
   close(): AsyncResult<void, never> {
     // Reject pending calls first — once close() runs, no reply will arrive.
-    for (const [, pending] of this.pendingCalls) {
-      clearTimeout(pending.timer);
-      pending.resolve(Err(new RpcCancelledError(pending.rpcName)));
+    for (const pending of this.pendingCalls.values()) {
+      pending.settle(Err(new RpcCancelledError(pending.rpcName)));
     }
-    this.pendingCalls.clear();
 
     const cancelReply: AsyncResult<void, never> = this.replyConsumerTag
       ? // Swallow a cancel failure during close — it is best-effort cleanup and
