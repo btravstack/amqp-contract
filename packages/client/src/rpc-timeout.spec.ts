@@ -306,8 +306,16 @@ describe("RPC request publish failures", () => {
     const pending = client.call("calculate", { a: 1, b: 2 }, { timeoutMs: 1_234 });
     await vi.waitFor(() => expect(wrapper().publish).toHaveBeenCalledTimes(1));
 
-    const options = (wrapper().publish.mock.calls[0] as unknown[])[3];
-    expect(options).toMatchObject({ expiration: "1234" });
+    // What is left of the budget when the message is written, read then: a
+    // request that waited in the buffer gets less, never a fresh timeoutMs.
+    const { expiration } = (wrapper().publish.mock.calls[0] as unknown[])[3] as {
+      expiration: object;
+    };
+    const atPublish = Number(String(expiration));
+    expect(atPublish).toBeGreaterThan(1_100);
+    expect(atPublish).toBeLessThanOrEqual(1_234);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(Number(String(expiration))).toBeLessThan(atPublish - 50);
 
     await client.close().get();
     await pending;
@@ -322,8 +330,11 @@ describe("RPC request publish failures", () => {
     const pending = client.call("calculate", { a: 1, b: 2 }, { timeoutMs: 1_500.5 });
     await vi.waitFor(() => expect(wrapper().publish).toHaveBeenCalledTimes(1));
 
-    const options = (wrapper().publish.mock.calls[0] as unknown[])[3];
-    expect(options).toMatchObject({ expiration: "1501" });
+    const { expiration } = (wrapper().publish.mock.calls[0] as unknown[])[3] as {
+      expiration: object;
+    };
+    expect(String(expiration)).toMatch(/^\d+$/);
+    expect(Number(String(expiration))).toBeLessThanOrEqual(1_501);
 
     await client.close().get();
     await pending;

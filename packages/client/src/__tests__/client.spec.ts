@@ -8,8 +8,11 @@ import {
   definePublisher,
   defineQueue,
   defineQueueBinding,
+  defineRpc,
 } from "@amqp-contract/contract";
 import { it as baseIt } from "@amqp-contract/testing/extension";
+import amqp from "amqp-connection-manager";
+import type { ConsumeMessage } from "amqplib";
 import { describe, expect } from "vitest";
 import { z } from "zod";
 
@@ -632,6 +635,51 @@ describe("AmqpClient Integration", () => {
         "@amqp-contract/MessageValidationError",
         expect.objectContaining({ source: "testPublisher", issues: expect.any(Array) }),
       );
+    });
+  });
+
+  describe("RPC request expiry", () => {
+    // `expiration` used to be fixed when the publish was queued: a request that
+    // waited out an outage in the client's buffer was sent with a whole
+    // `timeoutMs` still to live, and a worker could run it after its caller
+    // had given up — twice, if the caller retried.
+    it("INVARIANT: a request that waited in the client's buffer expires at the caller's deadline, not timeoutMs after it was sent", async ({
+      amqpConnectionUrl,
+      amqpChannel,
+    }) => {
+      const contract = defineContract({
+        rpcs: {
+          late: defineRpc(
+            defineQueue("rpc.late", { type: "classic", durable: false, onPoison: "drop" }),
+            {
+              request: defineMessage(z.object({ id: z.string() })),
+              response: defineMessage(z.object({ id: z.string() })),
+            },
+          ),
+        },
+      });
+      const connection = amqp.connect([amqpConnectionUrl], { reconnectTimeInSeconds: 1 });
+      const client = await TypedAmqpClient.create({ contract, connection }).getOrThrow();
+      try {
+        const request = new Promise<ConsumeMessage>((resolve) => {
+          void amqpChannel.consume("rpc.late", (msg) => msg && resolve(msg), { noAck: true });
+        });
+
+        // The connection drops and is back about a second later; the request
+        // issued meanwhile waits in the buffer.
+        await connection.connection?.close();
+        const pending = client.call("late", { id: "1" }, { timeoutMs: 3_000 });
+
+        const expiration = Number((await request).properties.expiration);
+        expect(expiration).toBeGreaterThan(0);
+        expect(expiration).toBeLessThan(2_500);
+
+        await client.close().get();
+        await pending;
+      } finally {
+        await client.close().get();
+        await connection.close();
+      }
     });
   });
 });

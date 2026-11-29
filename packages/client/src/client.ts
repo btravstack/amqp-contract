@@ -713,10 +713,17 @@ export class TypedAmqpClient<TContract extends ContractDefinition> {
         // gone. The broker dead-letters it (x-death reason `expired`) — every
         // consumed queue has a DLX unless it is `onPoison: "drop"`. Per-call
         // `publishOptions.expiration` still wins.
+        // What is left of the budget, read when the message is WRITTEN:
+        // amqplib calls `expiration.toString()` in `channel.publish`, which
+        // the channel wrapper only reaches once the connection is up. A
+        // request that waited out an outage in the buffer therefore expires
+        // at the caller's deadline, not a whole `timeoutMs` after it was sent.
         // AMQP wants an integer string: a fractional one gets the channel
         // closed with 406. Rounded up so the request never expires before
         // the caller gives up.
-        expiration: String(Math.ceil(options.timeoutMs)),
+        expiration: {
+          toString: () => String(Math.max(0, Math.ceil(deadline - Date.now()))),
+        } as unknown as string,
         ...options.publishOptions,
         replyTo: DIRECT_REPLY_TO,
         correlationId,
