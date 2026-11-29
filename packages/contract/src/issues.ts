@@ -8,6 +8,13 @@ import type { StandardSchemaV1 } from "@standard-schema/spec";
  * Single source of truth for issue rendering across the client and worker —
  * mirrors temporal-contract's shared formatter (org DNA).
  */
+/**
+ * Cap on one rendered issue, in characters. Validators quote the offending
+ * input (`received "<the whole string>"`), so an uncapped issue carries the
+ * payload — megabytes of it, personal data included — into logs and spans.
+ */
+const MAX_ISSUE_LENGTH = 256;
+
 export function formatIssue(issue: StandardSchemaV1.Issue): string {
   const path = (issue.path ?? [])
     .map((segment) =>
@@ -16,7 +23,8 @@ export function formatIssue(issue: StandardSchemaV1.Issue): string {
         : String(segment),
     )
     .join(".");
-  return path.length > 0 ? `${path}: ${issue.message}` : issue.message;
+  const rendered = path.length > 0 ? `${path}: ${issue.message}` : issue.message;
+  return rendered.length > MAX_ISSUE_LENGTH ? `${rendered.slice(0, MAX_ISSUE_LENGTH)}…` : rendered;
 }
 
 /**

@@ -21,6 +21,22 @@ describe("formatIssue", () => {
   });
 });
 
+describe("formatIssue length cap", () => {
+  // Validators quote the offending input: a 1 MB string yields a 1 MB
+  // message, which then rides into logs, span status and exception events.
+  it("truncates an issue that echoes a huge input", () => {
+    const rendered = formatIssue({ message: `received "${"x".repeat(1_000_000)}"`, path: ["id"] });
+
+    expect(rendered.length).toBeLessThanOrEqual(257);
+    expect(rendered.startsWith('id: received "xxx')).toBe(true);
+    expect(rendered.endsWith("…")).toBe(true);
+  });
+
+  it("leaves an ordinary issue untouched", () => {
+    expect(formatIssue({ message: "expected string", path: ["id"] })).toBe("id: expected string");
+  });
+});
+
 describe("summarizeIssues", () => {
   it("joins issues with semicolons up to the limit", () => {
     const issues = [
