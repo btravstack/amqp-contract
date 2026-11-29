@@ -235,6 +235,16 @@ export class AsyncAPIGenerator {
     const publisherOperations = keysOf(contract.publishers, claimOperation, "publish");
     const consumerOperations = keysOf(contract.consumers, claimOperation, "consume");
     const rpcOperations = keysOf(contract.rpcs, claimOperation, "rpc");
+    // Message names are derived from operation keys and share one map
+    // (`components.messages`), so they are claimed too.
+    const claimMessage = claimIn(new Set());
+    const messagesOf = (operations: Map<string, string>, suffix: string): Map<string, string> =>
+      new Map(
+        [...operations].map(([name, key]) => [name, claimMessage(`${key}${suffix}`, "message")]),
+      );
+    const publisherMessages = messagesOf(publisherOperations, "Message");
+    const consumerMessages = messagesOf(consumerOperations, "Message");
+    const rpcRequests = messagesOf(rpcOperations, "Request");
     const channelOfQueue = (queue: QueueDefinition): string => {
       const name = this.getQueueName(queue, contract);
       return queueChannels.get(name) ?? name;
@@ -256,20 +266,16 @@ export class AsyncAPIGenerator {
     for (const [name, publisher] of Object.entries(contract.publishers ?? {})) {
       carry(
         channelOfExchange(publisher.exchange),
-        `${publisherOperations.get(name)}Message`,
+        publisherMessages.get(name) ?? name,
         publisher.message,
       );
     }
     for (const [name, consumerEntry] of Object.entries(contract.consumers ?? {})) {
       const consumer = extractConsumer(consumerEntry);
-      carry(
-        channelOfQueue(consumer.queue),
-        `${consumerOperations.get(name)}Message`,
-        consumer.message,
-      );
+      carry(channelOfQueue(consumer.queue), consumerMessages.get(name) ?? name, consumer.message);
     }
     for (const [name, rpc] of Object.entries(contract.rpcs ?? {})) {
-      carry(channelOfQueue(rpc.queue), `${rpcOperations.get(name)}Request`, rpc.request);
+      carry(channelOfQueue(rpc.queue), rpcRequests.get(name) ?? name, rpc.request);
     }
     const addChannel = async (key: string, channel: ChannelObject): Promise<void> => {
       const channelMessages: MessagesObject = {};
@@ -306,7 +312,9 @@ export class AsyncAPIGenerator {
       convertedOperations[operation] = {
         action: "send",
         channel: { $ref: `#/channels/${channel}` },
-        messages: [{ $ref: `#/channels/${channel}/messages/${operation}Message` }],
+        messages: [
+          { $ref: `#/channels/${channel}/messages/${publisherMessages.get(publisherName)}` },
+        ],
         summary: `Publish to ${publisher.exchange.name}`,
         ...(publisher.routingKey && {
           description: `Routing key: ${publisher.routingKey}`,
@@ -329,7 +337,9 @@ export class AsyncAPIGenerator {
       convertedOperations[operation] = {
         action: "receive",
         channel: { $ref: `#/channels/${channel}` },
-        messages: [{ $ref: `#/channels/${channel}/messages/${operation}Message` }],
+        messages: [
+          { $ref: `#/channels/${channel}/messages/${consumerMessages.get(consumerName)}` },
+        ],
         summary: `Consume from ${queue.name}`,
         bindings: {
           amqp: {
@@ -347,12 +357,23 @@ export class AsyncAPIGenerator {
       const operation = rpcOperations.get(rpcName) ?? rpcName;
       const channel = channelOfQueue(rpc.queue);
       const replyChannel = claimChannel(`${operation}.reply`, "channel");
+      const response = await this.convertMessage(rpc.response);
       const replyMessages: MessagesObject = {
-        [`${operation}Response`]: await this.convertMessage(rpc.response),
+        // A reply is an error exactly when it carries the code header. Said on
+        // the response too: a reply must match one message only, and an error
+        // body also fits a loose response schema.
+        [claimMessage(`${operation}Response`, "message")]: {
+          ...response,
+          headers: {
+            type: "object",
+            ...(response.headers as Record<string, unknown> | undefined),
+            not: { required: [RPC_ERROR_CODE_HEADER] },
+          },
+        } as MessageObject,
       };
       for (const [code, definition] of Object.entries(rpc.errors ?? {})) {
-        replyMessages[`${operation}Error.${code.replace(/[^\w.-]/g, "_")}`] =
-          await this.convertRpcError(code, definition);
+        const name = `${operation}Error.${code.replace(/[^\w.-]/g, "_")}`;
+        replyMessages[claimMessage(name, "error")] = await this.convertRpcError(code, definition);
       }
       Object.assign(convertedMessages, replyMessages);
       convertedChannels[replyChannel] = {
@@ -363,7 +384,7 @@ export class AsyncAPIGenerator {
       convertedOperations[operation] = {
         action: "receive",
         channel: { $ref: `#/channels/${channel}` },
-        messages: [{ $ref: `#/channels/${channel}/messages/${operation}Request` }],
+        messages: [{ $ref: `#/channels/${channel}/messages/${rpcRequests.get(rpcName)}` }],
         summary: `RPC on ${rpc.queue.name}`,
         bindings: {
           amqp: {
