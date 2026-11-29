@@ -1,7 +1,7 @@
-import type { EventEmitter } from "node:events";
+import { EventEmitter } from "node:events";
 
 import type { ContractDefinition } from "@amqp-contract/contract";
-import type { AmqpConnectionManager } from "amqp-connection-manager";
+import amqp, { type AmqpConnectionManager } from "amqp-connection-manager";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AmqpClient, DEFAULT_PREFETCH } from "./amqp-client.js";
@@ -146,6 +146,52 @@ describe("AmqpClient connection source", () => {
     await client.close();
 
     expect([before, connected, client.isConnected()]).toEqual([false, true, false]);
+  });
+
+  it("a closed client refuses consume and waitForConnect as defects instead of never answering", async () => {
+    wrapper().consume.mockClear();
+    const client = new AmqpClient(contract, { urls: ["amqp://localhost"] });
+    await client.close().get();
+
+    expect(await client.consume("orders", () => {})).toBeDefectWith(
+      expect.objectContaining({ message: expect.stringContaining("closed") }),
+    );
+    expect(await client.waitForConnect()).toBeDefectWith(
+      expect.objectContaining({ message: expect.stringContaining("closed") }),
+    );
+    expect(wrapper().consume).not.toHaveBeenCalled();
+  });
+
+  // amqp-connection-manager opens a channel only when the CONNECTION
+  // (re)connects: one the broker closed by itself (a 406, a consumer timeout)
+  // stays gone while the connection is up — nothing is consumed or published.
+  it("INVARIANT: a channel the broker closed on its own reads as not connected until a channel reconnects", async () => {
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const client = new AmqpClient(contract, { urls: ["amqp://localhost"], logger });
+    const pooled = vi.mocked(amqp.connect).mock.results.at(-1)?.value as unknown as {
+      createChannel: ReturnType<typeof vi.fn>;
+    };
+    const [{ setup }] = pooled.createChannel.mock.calls[0] as [
+      { setup: (channel: unknown) => Promise<void> },
+    ];
+    const channel = new EventEmitter();
+    await setup(channel);
+    wrapper().emit("connect");
+    expect(client.isConnected()).toBe(true);
+
+    channel.emit("close");
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(client.isConnected()).toBe(false);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("closed by the broker"),
+      expect.anything(),
+    );
+
+    wrapper().emit("connect");
+    expect(client.isConnected()).toBe(true);
+
+    await client.close().get();
   });
 
   it("refuses both or neither of urls / connection", () => {

@@ -10,6 +10,7 @@ import type {
 } from "amqp-connection-manager";
 import type { Channel, ConsumeMessage, Options } from "amqplib";
 import {
+  ErrAsync,
   fromPromise,
   fromSafePromise,
   fromSafeThrowable,
@@ -303,6 +304,47 @@ export type AmqpConsumeOptions = Omit<Options.Consume, "prefetch"> & {
 };
 
 /**
+ * Where an {@link AmqpClient} is in its life — one field, so a combination
+ * like "closed, and still waiting on its first setup" cannot be written down.
+ *
+ * ```text
+ * connecting ──channel 'connect'──▶ ready ◀──channel 'connect'── channel-lost
+ *     │                              │ └────broker closed the channel────▲
+ *     └──channel 'error' (setup)──▶ setup-failed
+ *
+ * any state but closed ──close()──▶ closed
+ * ```
+ *
+ * - `connecting` — no channel yet; `setup` is the only thing that has run.
+ * - `setup-failed` — the broker refused the topology before the first
+ *   connect. Sticky: amqp-connection-manager announces `'connect'` anyway, and
+ *   the first `waitForConnect()` must still fail.
+ * - `ready` — the channel has connected at least once. A later outage is the
+ *   manager's to recover; `isConnected()` reports it.
+ * - `channel-lost` — the broker closed the channel while the connection
+ *   stayed up (a 406, a consumer timeout). amqp-connection-manager opens a
+ *   channel only when the CONNECTION (re)connects, so nothing is consumed or
+ *   published until it does; `isConnected()` is `false` so a health probe
+ *   sees it.
+ * - `closed` — terminal. `result` is the one teardown every `close()` shares.
+ */
+type Lifecycle =
+  | { kind: "connecting" }
+  | { kind: "setup-failed"; cause: unknown }
+  | { kind: "ready" }
+  | { kind: "channel-lost" }
+  | { kind: "closed"; result: AsyncResult<void, never> };
+
+/** Every move {@link Lifecycle} may make; anything else is ignored. */
+const LIFECYCLE_MOVES: Record<Lifecycle["kind"], readonly Lifecycle["kind"][]> = {
+  connecting: ["ready", "setup-failed", "closed"],
+  "setup-failed": ["closed"],
+  ready: ["channel-lost", "closed"],
+  "channel-lost": ["ready", "closed"],
+  closed: [],
+};
+
+/**
  * AMQP client that manages connections and channels with automatic topology setup.
  *
  * This class handles:
@@ -346,12 +388,8 @@ export class AmqpClient {
   /** Resolved timeout in ms; `null` means "wait forever". */
   private readonly connectTimeoutMs: number | null;
   private readonly logger?: Logger | undefined;
-  /**
-   * Memoized close result: `close()` is idempotent, so a double close (e.g. a
-   * `finally` block plus an error path) performs the teardown once and both
-   * callers observe the same outcome.
-   */
-  private closing?: AsyncResult<void, never>;
+  /** See {@link Lifecycle}. Every transition is in {@link transition}. */
+  private lifecycle: Lifecycle = { kind: "connecting" };
   /**
    * Bumped on every channel `'connect'` (initial connect included). Delivery
    * tags are per-channel, so a settle stamped with an older epoch targets a
@@ -360,31 +398,14 @@ export class AmqpClient {
   private channelEpoch = 0;
 
   /**
-   * The first `error` the ChannelWrapper emitted before it ever announced a
-   * connection — in practice a setup failure, since `setup` is the only thing
-   * that runs before `'connect'`.
-   *
-   * amqp-connection-manager catches a setup rejection, emits it as `'error'`,
-   * and then emits `'connect'` anyway (`ChannelWrapper._onConnect`), so
-   * `waitForConnect()` would otherwise answer `Ok` for a client whose topology
-   * does not exist. Recorded here so the FIRST `waitForConnect()` can fail;
-   * every later one is a reconnect, where the caller is long gone and
-   * log-and-retry is the only thing left to do.
-   */
-  private initialSetupError: unknown = undefined;
-
-  /**
-   * Settles with that same error, so `waitForConnect` can lose the race to it
-   * instead of sitting out the connect timeout. A refused topology closes the
-   * channel, and the manager then retries forever behind it — without this,
-   * "the broker refused your queue declaration" reaches the caller thirty
-   * seconds later wearing a connect timeout's clothes.
+   * Settles with the `setup-failed` cause, so `waitForConnect` can lose the
+   * race to it instead of sitting out the connect timeout. A refused topology
+   * closes the channel, and the manager then retries forever behind it —
+   * without this, "the broker refused your queue declaration" reaches the
+   * caller thirty seconds later wearing a connect timeout's clothes.
    */
   private readonly initialSetupFailure: Promise<unknown>;
   private announceInitialSetupFailure!: (error: unknown) => void;
-
-  /** Whether the wrapper has ever announced a connection. */
-  private hasConnected = false;
 
   /**
    * The most recent `connectFailed` error from amqp-connection-manager since
@@ -424,8 +445,11 @@ export class AmqpClient {
     this.connection = this.connectionLease.connection;
 
     // Create default setup function that calls setupAmqpTopology
-    const defaultSetup = (channel: Channel) =>
-      setupAmqpTopology(channel, this.contract, { mode: options.topology });
+    const defaultSetup = (channel: Channel) => {
+      // Deferred a turn so a dropped connection is known to the manager first.
+      channel.once("close", () => setImmediate(() => this.onChannelClosed()));
+      return setupAmqpTopology(channel, this.contract, { mode: options.topology });
+    };
 
     // Destructure setup from channelOptions to handle it separately
     const { setup: userSetup, ...otherChannelOptions } = options.channelOptions ?? {};
@@ -488,7 +512,7 @@ export class AmqpClient {
     // still letting callers attach their own observers via `on('error', …)`.
     this.channelWrapper.on("connect", () => {
       this.channelEpoch += 1;
-      this.hasConnected = true;
+      this.transition({ kind: "ready" });
     });
 
     const logger = options.logger;
@@ -496,7 +520,13 @@ export class AmqpClient {
 
     // The manager retries a failed dial forever and silently; without this the
     // first sign of a wrong URL is the connect timeout, 30 seconds later.
-    this.onConnectFailed = ({ err }) => {
+    this.onConnectFailed = ({ err: raw }) => {
+      // Node's ERR_INVALID_URL carries the whole URL — password included — as
+      // an enumerable `input`, which any structured logger would print.
+      const err =
+        (raw as { code?: unknown }).code === "ERR_INVALID_URL"
+          ? new Error("Invalid AMQP URL in `urls` (not shown: it may hold credentials)")
+          : raw;
       if (this.lastConnectError === undefined) {
         logger?.warn("AMQP connection attempt failed; retrying", {
           error: err.message,
@@ -511,10 +541,9 @@ export class AmqpClient {
     this.channelWrapper.on("error", (error, info) => {
       // Before the first 'connect', the only thing that has run is `setup` —
       // so this is the topology failing, and somebody is still waiting on
-      // `waitForConnect()`. Keep the first one; after that the caller has its
-      // client and a reconnect can only be logged.
-      if (!this.hasConnected && this.initialSetupError === undefined) {
-        this.initialSetupError = error;
+      // `waitForConnect()`. Only the first one moves the state; after that
+      // the caller has its client and a reconnect can only be logged.
+      if (this.transition({ kind: "setup-failed", cause: error })) {
         this.announceInitialSetupFailure(error);
       }
       logger?.error("AMQP channel error", {
@@ -523,6 +552,30 @@ export class AmqpClient {
         channel: info?.name,
       });
     });
+  }
+
+  /**
+   * The only place {@link lifecycle} changes, and only along
+   * {@link LIFECYCLE_MOVES} (a late `'connect'` after a setup failure or a
+   * close is ignored, so neither can be undone). Returns whether the move
+   * happened.
+   */
+  private transition(next: Lifecycle): boolean {
+    const allowed = LIFECYCLE_MOVES[this.lifecycle.kind].includes(next.kind);
+    if (allowed) this.lifecycle = next;
+    return allowed;
+  }
+
+  /**
+   * A channel closed. When the connection went with it the manager recovers
+   * by itself; when it did not, this client is deaf and mute and says so.
+   */
+  private onChannelClosed(): void {
+    if (!this.connection.isConnected() || !this.transition({ kind: "channel-lost" })) return;
+    this.logger?.error(
+      "AMQP channel closed by the broker while the connection is up: nothing is consumed or published until the connection reconnects",
+      { hint: "isConnected() is now false; restart the process or reconnect the connection" },
+    );
   }
 
   /**
@@ -538,12 +591,14 @@ export class AmqpClient {
   }
 
   /**
-   * Whether the broker connection is up right now and this client has not
-   * been closed — the answer a readiness probe wants. `false` while
-   * amqp-connection-manager is reconnecting.
+   * Whether the broker connection is up right now, this client has not been
+   * closed and its channel has not been closed under it by the broker — the
+   * answer a readiness probe wants. `false` while amqp-connection-manager is
+   * reconnecting.
    */
   isConnected(): boolean {
-    return this.closing === undefined && this.connection.isConnected();
+    const { kind } = this.lifecycle;
+    return kind !== "closed" && kind !== "channel-lost" && this.connection.isConnected();
   }
 
   /**
@@ -564,6 +619,13 @@ export class AmqpClient {
    * automatically. The typed factories handle this cleanup for you.
    */
   waitForConnect(): AsyncResult<void, ConnectionError> {
+    // The wrapper never announces a connection after its close(): waiting
+    // would end in a connect timeout blaming the broker.
+    if (this.lifecycle.kind === "closed") {
+      return technicalDefect(
+        new TechnicalError("Cannot wait for a connection: this client is closed"),
+      ).toAsync();
+    }
     const timeoutMs = this.connectTimeoutMs;
 
     // Three outcomes, and the setup failure has to be one of them rather than
@@ -603,22 +665,28 @@ export class AmqpClient {
         `Failed to connect to AMQP broker — verify the broker is running and reachable at the configured \`urls\`${detail}`,
         lastConnectError ?? error,
       );
-    }).flatMap((outcome) =>
+    }).flatMap((outcome) => {
       // A DEFECT rather than a modeled error: a topology the broker refuses (a
       // mismatched queue declaration, a missing exchange, a permission the
       // credentials lack) is a broken contract, which is a bug rather than an
-      // operator's business — unlike the dial above. `initialSetupError` is
-      // checked on the connected arm too, since the manager announces the
-      // connection even when setup failed on the way.
-      outcome.kind === "connected" && this.initialSetupError === undefined
+      // operator's business — unlike the dial above. The lifecycle is checked
+      // on the connected arm too, since the manager announces the connection
+      // even when setup failed on the way.
+      const failure =
+        outcome.kind === "setup-failed"
+          ? outcome
+          : this.lifecycle.kind === "setup-failed"
+            ? this.lifecycle
+            : undefined;
+      return failure === undefined
         ? OkAsync()
         : technicalDefect(
             new TechnicalError(
               "AMQP topology setup failed — the broker refused the contract's exchanges, queues or bindings",
-              this.initialSetupError,
+              failure.cause,
             ),
-          ).toAsync(),
-    );
+          ).toAsync();
+    });
   }
 
   /**
@@ -675,6 +743,18 @@ export class AmqpClient {
     options: AmqpPublishOptions | undefined,
     write: (encoded: Buffer, options: AmqpPublishOptions | undefined) => Promise<boolean>,
   ): AsyncResult<void, PublishError> {
+    // After its close() the wrapper queues the message and never sends it:
+    // the caller would wait out the publish timeout for a misleading
+    // "timeout" — forever with `publishTimeoutMs: null`.
+    if (this.lifecycle.kind === "closed") {
+      return ErrAsync(
+        new PublishError({
+          reason: "channel-closed",
+          target: description,
+          cause: new Error("The client was closed before this publish"),
+        }),
+      );
+    }
     // The broker closes the channel (406) over an `expiration` that is not an
     // integer string, and amqp-connection-manager only reopens a channel on
     // reconnect — one bad value would leave this client unable to publish.
@@ -727,6 +807,13 @@ export class AmqpClient {
     callback: ConsumeCallback,
     options?: AmqpConsumeOptions,
   ): AsyncResult<string, never> {
+    // After its close() the wrapper accepts the consumer and never starts it.
+    if (this.lifecycle.kind === "closed") {
+      return technicalDefect(
+        new TechnicalError(`Cannot consume from queue "${queue}": this client is closed`),
+      ).toAsync();
+    }
+
     // Validate the prefetch value before forwarding to RabbitMQ. AMQP
     // basic.qos prefetch-count is an unsigned 16-bit short (0–65535); 0
     // means unlimited. NaN, negatives, fractions, and out-of-range numbers
@@ -897,7 +984,7 @@ export class AmqpClient {
    * errors are wrapped in an AggregateError.
    */
   close(): AsyncResult<void, never> {
-    if (this.closing) return this.closing;
+    if (this.lifecycle.kind === "closed") return this.lifecycle.result;
 
     // The connection may be pooled and outlive this client.
     this.connection.removeListener("connectFailed", this.onConnectFailed);
@@ -934,7 +1021,8 @@ export class AmqpClient {
 
     // `inner` is structured to never reject, so lift it with `fromSafePromise`
     // and collapse the nested `Result` it resolves to back into the channel.
-    this.closing = fromSafePromise(inner).flatMap((result) => result);
-    return this.closing;
+    const result = fromSafePromise(inner).flatMap((closed) => closed);
+    this.transition({ kind: "closed", result });
+    return result;
   }
 }
