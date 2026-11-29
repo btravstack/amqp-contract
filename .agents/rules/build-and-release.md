@@ -29,7 +29,7 @@ Versioning runs through [changesets](https://github.com/changesets/changesets). 
 - All six publishable packages (`asyncapi`, `client`, `contract`, `core`, `testing`, `worker`) are in a `fixed` group — they always bump together. A single changeset entry covering one of them bumps all six to the same version.
 - Bumps follow SemVer: a breaking change is `major`.
 - Run `pnpm changeset` to interactively add an entry; commit the resulting `.changeset/<slug>.md` alongside the code change.
-- Internal-only changes (test infrastructure, examples, docs) don't need a changeset. CI does not enforce — use judgement.
+- Internal-only changes (examples, docs, the `tests` workspace) don't need a changeset. CI's Changeset job (`changeset: true` in `.github/workflows/ci.yml`) checks every PR.
 
 The root `version` script is wired to `changeset version` (the script that consumes pending entries and updates `package.json` files). Do not call `pnpm version` expecting npm's built-in — pnpm intercepts and runs the script. We've previously had bugs where this collision left package.jsons untouched; it's now wired correctly via `pnpm run version`.
 

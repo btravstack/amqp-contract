@@ -8,10 +8,14 @@ Cross-cutting concerns for code that touches the live AMQP layer: telemetry, con
 
 Two invariants matter when touching this layer:
 
-- **Ref-counted lifecycle.** `getConnection(...)` increments the count; `releaseConnection(...)` decrements and closes the underlying connection when the count hits zero. Every `getConnection` must be paired with a `releaseConnection` — otherwise the connection lives forever.
+- **Ref-counted lifecycle.** `ConnectionManagerSingleton.acquire(...)` returns a `ConnectionLease`; its idempotent `release()` closes the underlying connection when the last lease goes. Every `acquire` must be paired with a `release` — otherwise the connection lives forever. See [`packages/core/src/connection-manager.ts`](../../packages/core/src/connection-manager.ts).
 - **Failure-path cleanup.** If `waitForConnect()` (or any setup step before the worker/client returns to the user) errors, you must call `close()` to release the ref-count _before_ returning the error. `TypedAmqpClient.create` and `TypedAmqpWorker.create` both go through `startOrClose` ([`packages/core/src/lifecycle.ts`](../../packages/core/src/lifecycle.ts), exported from `@amqp-contract/core/internal`); a new factory should too.
 
 `AmqpClient.waitForConnect()` answers `Err(ConnectionError)` on timeout, with the last `connectFailed` error since the last successful connect as `cause`; the first failed dial of each outage is logged at `warn` (a successful `connect` clears the recorded error). `isConnected()` (core `AmqpClient`, delegated by `TypedAmqpClient`) is the readiness accessor. `connectTimeoutMs` defaults to 30s. `null` disables it; `Infinity`/`NaN`/`<= 0` are a defect from `create()` rather than silently disabling it. See `DEFAULT_CONNECT_TIMEOUT_MS` in [`packages/core/src/amqp-client.ts`](../../packages/core/src/amqp-client.ts). With `urls`, core also bounds each dial with amqplib's socket timeout (`connectionOptions.connectionOptions.timeout`: half the connect timeout unless the caller set one, none with `null`; see `withDialTimeout`), and the pool's last release does not await a connection that is not connected — amqp-connection-manager's `close()` would wait for its in-flight dial and the reconnect delay after it. Together they make `create()` fail at the deadline against a peer that accepts TCP and never answers the handshake.
+
+## Lifecycles
+
+Each long-lived object holds its state in one discriminated union, changed in one place — see `Lifecycle` / `transition()` in [`packages/core/src/amqp-client.ts`](../../packages/core/src/amqp-client.ts), `PendingCall` in [`packages/client/src/client.ts`](../../packages/client/src/client.ts) and `lifecycle` in [`packages/worker/src/worker.ts`](../../packages/worker/src/worker.ts). The user-facing diagrams are [`docs/reference/lifecycles.md`](../../docs/reference/lifecycles.md); change them with the type. A new state goes in the union, never in a boolean beside it.
 
 ## Topology
 
@@ -56,7 +60,7 @@ The `CompressionAlgorithm` type is exported from `@amqp-contract/contract`.
 
 ## Logging
 
-`Logger` is a structured-logging interface (compatible with `pino`'s shape). It's optional everywhere — `TypedAmqpClient` and `TypedAmqpWorker` accept a `logger?: Logger` option. When writing a new code path:
+`Logger` is a structured-logging interface: message first, context second (pino takes them the other way round, so it needs a two-line adapter — see `docs/how-to/add-logging.md`). It's optional everywhere — `TypedAmqpClient` and `TypedAmqpWorker` accept a `logger?: Logger` option. When writing a new code path:
 
 - Log at `info` for routine successes (one per published message is fine).
 - Log at `warn` for recoverable issues (consumer cancelled by server, retry attempts).

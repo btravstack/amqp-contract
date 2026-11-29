@@ -105,7 +105,7 @@ Note that `connectionOptions` participates in the connection cache key — see [
 
 ## Diagnose setup that seems not to run
 
-**Nothing happens.** Confirm the channel is actually being created — channels are created lazily, so a client that never publishes never runs `setup`.
+**Nothing happens.** The channel is created with the client and `setup` runs on every connect, so check that `create()` answered `Ok` and that the connection is up (`isConnected()`).
 
 **Resources are missing after a reconnect.** Something in `setup` threw. A rejected `setup` aborts the rest of it, so a failure on the first line silently loses everything after. Log inside it.
 

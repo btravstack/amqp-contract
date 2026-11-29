@@ -65,7 +65,7 @@ middleware: composeMiddleware(auth, timing),
 
 The `middleware` option also accepts an array directly — `middleware: [auth, timing]` — with the first entry outermost, mirroring the client's interceptor arrays. At runtime it composes exactly like `composeMiddleware(...)`, but the array form does not thread the stepwise context types across entries: when middleware accumulate typed context for the handlers, pre-compose with `composeMiddleware` so the chain's final context type is inferred into `helpers.context`.
 
-Because `next()` returns the handler's `AsyncResult`, a middleware can post-process it with `.tap`, `.mapErr` or `.flatMapErr`.
+Because `next()` returns the handler's `AsyncResult`, a middleware can post-process it with `.tap`, `.mapErrCases` or `.flatMapErrCases`.
 
 ## Inject dependencies per message
 

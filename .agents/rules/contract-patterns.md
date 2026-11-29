@@ -62,7 +62,7 @@ Two rules follow when writing one:
   the fence must import.
 - **Split a fence that both defines a contract and connects.** A single fence that
   defines a contract and then top-level-`await`s `TypedAmqpClient.create(...)`,
-  `TypedAmqpWorker.create(...)` or `new AmqpClient(...).connect()` attempts a real AMQP
+  `TypedAmqpWorker.create(...)` or `new AmqpClient(...).waitForConnect()` attempts a real AMQP
   connection when the guard imports it, and hangs for the full
   `DEFAULT_CONNECT_TIMEOUT_MS` (30s — `packages/core/src/amqp-client.ts`) before failing
   for a reason that has nothing to do with the example. Write it as two fences: a

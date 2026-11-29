@@ -27,8 +27,7 @@ const worker = await TypedAmqpWorker.create({
 The interface is four methods, each taking a message and an optional structured context:
 
 ```typescript
-import type { Logger, LoggerContext } from "@amqp-contract/core";
-
+// Both are exported from "@amqp-contract/core"; this is their shape:
 type LoggerContext = Record<string, unknown> & { error?: unknown };
 
 type Logger = {

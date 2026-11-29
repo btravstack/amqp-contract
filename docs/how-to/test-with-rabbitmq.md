@@ -133,7 +133,15 @@ The per-test vhost is what makes tests independent: queues, exchanges and messag
 When you care what actually went on the wire, consume directly:
 
 ```typescript
-it("routes urgent updates to the urgent queue", async ({ initConsumer, publishMessage }) => {
+it("routes urgent updates to the urgent queue", async ({
+  amqpChannel,
+  initConsumer,
+  publishMessage,
+}) => {
+  // Each test gets an empty vhost, and `initConsumer` only binds: the
+  // exchange has to exist first (a client or worker created earlier in the
+  // test declares it for you).
+  await amqpChannel.assertExchange("orders", "topic");
   const waitForMessages = await initConsumer("orders", "order.*.urgent");
 
   publishMessage({ exchange: "orders", routingKey: "order.updated.urgent" }, { orderId: "1" });
@@ -143,7 +151,7 @@ it("routes urgent updates to the urgent queue", async ({ initConsumer, publishMe
 });
 ```
 
-Note `initConsumer` must be awaited _before_ publishing — the queue has to exist and be bound, or the message is routed nowhere and dropped.
+Note `initConsumer` must be awaited _before_ publishing — the queue has to exist and be bound, or the message is routed nowhere and dropped. It binds to an exchange that already exists; it does not declare one.
 
 ## Test failure paths
 
@@ -155,8 +163,6 @@ it("dead-letters a non-retryable failure", async ({
   publishMessage,
   initConsumer,
 }) => {
-  const waitForDead = await initConsumer("orders-dlx", "order.failed");
-
   const worker = await TypedAmqpWorker.create({
     contract,
     handlers: declareHandlers(contract, {
@@ -164,6 +170,8 @@ it("dead-letters a non-retryable failure", async ({
     }),
     urls: [amqpConnectionUrl],
   }).getOrThrow();
+  // After the worker: it declares `orders-dlx`, which `initConsumer` binds to.
+  const waitForDead = await initConsumer("orders-dlx", "order.failed");
 
   try {
     publishMessage(

@@ -100,6 +100,7 @@ const GUIDE_SIDEBAR = [
     text: "Reference",
     items: [
       { text: "Error model", link: "/reference/error-model" },
+      { text: "Lifecycles", link: "/reference/lifecycles" },
       { text: "Topology options", link: "/reference/topology-options" },
       { text: "Schema libraries", link: "/reference/schema-libraries" },
       { text: "Glossary", link: "/reference/glossary" },
@@ -260,6 +261,7 @@ export default withMermaid(
             items: [
               { text: "Overview", link: "/api/" },
               { text: "@amqp-contract/contract", link: "/api/contract/" },
+              { text: "@amqp-contract/core", link: "/api/core/" },
               { text: "@amqp-contract/client", link: "/api/client/" },
               { text: "@amqp-contract/worker", link: "/api/worker/" },
               { text: "@amqp-contract/asyncapi", link: "/api/asyncapi/" },

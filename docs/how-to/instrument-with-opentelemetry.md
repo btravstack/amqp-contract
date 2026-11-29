@@ -10,7 +10,7 @@ Instrumentation is built in and lazy-loaded. With `@opentelemetry/api` absent it
 ## Turn it on
 
 ```bash
-pnpm add @opentelemetry/api @opentelemetry/sdk-node @opentelemetry/auto-instrumentations-node
+pnpm add @opentelemetry/api @opentelemetry/sdk-node @opentelemetry/auto-instrumentations-node @opentelemetry/exporter-trace-otlp-http @opentelemetry/sdk-trace-base
 ```
 
 Set the SDK up before anything else imports the library:
@@ -41,7 +41,7 @@ There is no `telemetry: true` flag. Detection is the presence of `@opentelemetry
 
 Spans follow the [OpenTelemetry messaging conventions](https://opentelemetry.io/docs/specs/semconv/messaging/messaging-spans/).
 
-**Publish spans** are named `{exchange} publish` and carry `messaging.system` (`rabbitmq`), `messaging.destination.name`, `messaging.destination.kind` (`exchange`), `messaging.operation` (`publish`), `messaging.rabbitmq.destination.routing_key`, `messaging.message.id` and `messaging.message.body.size`.
+**Publish spans** are named `{exchange} publish` and carry `messaging.system` (`rabbitmq`), `messaging.destination.name`, `messaging.destination.kind` (`exchange`), `messaging.operation` (`publish`), `messaging.rabbitmq.destination.routing_key` and `amqp.publisher.name`.
 
 **Consume spans** are named `{queue} process` and carry `messaging.system`, `messaging.destination.name`, `messaging.destination.kind` (`queue`), `messaging.operation` (`process`), `messaging.rabbitmq.message.delivery_tag` and `amqp.consumer.name`.
 

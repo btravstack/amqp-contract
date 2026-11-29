@@ -47,9 +47,9 @@ Publisher confirms are on by default and are what make that round trip exist. Th
 
 ## Connections and channels
 
-One connection shared across clients and workers is the default and usually right — see [share connections](/how-to/share-connections).
+Clients share one pooled connection and workers share another; a client and a worker never share one by default — see [share connections](/how-to/share-connections).
 
-**Publish latency spikes when a consumer is busy.** They are sharing a socket. Split them onto separate connections by giving them different `connectionOptions`.
+**Publish latency spikes when another publisher is busy.** Two clients are sharing a socket. Split them by giving them different `connectionOptions`, or each its own `connection`.
 
 **The broker reports far more connections than expected.** Something differs in `urls` or `connectionOptions` between call sites, so the cache is not matching. Compare them exactly, including array order.
 

@@ -65,5 +65,5 @@ Use `workspace:*` for internal package dependencies:
 ## General Guidelines
 
 - Minimize external dependencies
-- Use peer dependencies for amqplib and schema libraries
+- `amqplib` and `amqp-connection-manager` are dependencies of `@amqp-contract/core`; `unthrown` is a peer; schema libraries are the user's own (anything Standard Schema v1)
 - Keep bundle size small

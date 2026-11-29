@@ -9,6 +9,7 @@
     "build": "turbo run build --filter=!@amqp-contract/docs",
     "build:docs": "turbo run build --filter=@amqp-contract/docs",
     "changeset": "changeset",
+    "check": "oxfmt --check . && pnpm lint && pnpm typecheck && pnpm knip && pnpm test && pnpm check:packages",
     "dev": "turbo run dev",
     "format": "oxfmt .",
     "knip": "knip",
