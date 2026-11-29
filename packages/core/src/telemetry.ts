@@ -121,124 +121,97 @@ const INSTRUMENTATION_SCOPE_VERSION: string = (() => {
   }
 })();
 
-// Cache for OpenTelemetry API module and instruments
-let otelApi: typeof import("@opentelemetry/api") | null | undefined;
-let cachedTracer: Tracer | undefined;
-let cachedPublishCounter: Counter | undefined;
-let cachedConsumeCounter: Counter | undefined;
-let cachedPublishLatencyHistogram: Histogram | undefined;
-let cachedConsumeLatencyHistogram: Histogram | undefined;
-let cachedLateRpcReplyCounter: Counter | undefined;
-let cachedRpcCallLatencyHistogram: Histogram | undefined;
+type OtelApi = typeof import("@opentelemetry/api");
+
+type MeterInstruments = {
+  publishCounter: Counter;
+  consumeCounter: Counter;
+  publishLatencyHistogram: Histogram;
+  consumeLatencyHistogram: Histogram;
+  lateRpcReplyCounter: Counter;
+  rpcCallLatencyHistogram: Histogram;
+};
 
 /**
- * Try to load the OpenTelemetry API module.
- * Returns null if the module is not available.
+ * Whether `@opentelemetry/api` (an optional peer) is installed, decided once
+ * on first use: `unloaded` → `loaded` | `unavailable`. The tracer and the
+ * meter instruments are created lazily on the `loaded` state and live there,
+ * so they cannot outlive the API they came from.
+ * `_internal_resetTelemetryCache` goes back to `unloaded`.
  */
-function tryLoadOpenTelemetryApi(): typeof import("@opentelemetry/api") | null {
-  if (otelApi === undefined) {
+type OtelState =
+  | { kind: "unloaded" }
+  | { kind: "unavailable" }
+  | { kind: "loaded"; api: OtelApi; tracer?: Tracer; instruments?: MeterInstruments };
+
+let otel: OtelState = { kind: "unloaded" };
+
+/** The `loaded` state, loading on first use; `undefined` when unavailable. */
+function loadedOtel(): Extract<OtelState, { kind: "loaded" }> | undefined {
+  if (otel.kind === "unloaded") {
     try {
       // Dynamic import using require to avoid bundler issues
-      otelApi = require("@opentelemetry/api") as typeof import("@opentelemetry/api");
+      otel = { kind: "loaded", api: require("@opentelemetry/api") as OtelApi };
     } catch {
-      otelApi = null;
+      otel = { kind: "unavailable" };
     }
   }
-  return otelApi;
+  return otel.kind === "loaded" ? otel : undefined;
 }
 
 /**
  * Get or create a tracer instance.
  */
 function getTracer(): Tracer | undefined {
-  if (cachedTracer !== undefined) {
-    return cachedTracer;
-  }
-
-  const api = tryLoadOpenTelemetryApi();
-  if (!api) {
-    return undefined;
-  }
-
-  cachedTracer = api.trace.getTracer(INSTRUMENTATION_SCOPE_NAME, INSTRUMENTATION_SCOPE_VERSION);
-  return cachedTracer;
+  const state = loadedOtel();
+  if (!state) return undefined;
+  state.tracer ??= state.api.trace.getTracer(
+    INSTRUMENTATION_SCOPE_NAME,
+    INSTRUMENTATION_SCOPE_VERSION,
+  );
+  return state.tracer;
 }
 
 /**
- * Get or create a meter and its instruments.
+ * Get or create the meter's instruments, all six at once.
  */
-function getMeterInstruments(): {
-  publishCounter: Counter | undefined;
-  consumeCounter: Counter | undefined;
-  publishLatencyHistogram: Histogram | undefined;
-  consumeLatencyHistogram: Histogram | undefined;
-  lateRpcReplyCounter: Counter | undefined;
-  rpcCallLatencyHistogram: Histogram | undefined;
-} {
-  if (cachedPublishCounter !== undefined) {
-    return {
-      publishCounter: cachedPublishCounter,
-      consumeCounter: cachedConsumeCounter,
-      publishLatencyHistogram: cachedPublishLatencyHistogram,
-      consumeLatencyHistogram: cachedConsumeLatencyHistogram,
-      lateRpcReplyCounter: cachedLateRpcReplyCounter,
-      rpcCallLatencyHistogram: cachedRpcCallLatencyHistogram,
-    };
-  }
+function getMeterInstruments(): MeterInstruments | undefined {
+  const state = loadedOtel();
+  if (!state) return undefined;
+  if (state.instruments) return state.instruments;
 
-  const api = tryLoadOpenTelemetryApi();
-  if (!api) {
-    return {
-      publishCounter: undefined,
-      consumeCounter: undefined,
-      publishLatencyHistogram: undefined,
-      consumeLatencyHistogram: undefined,
-      lateRpcReplyCounter: undefined,
-      rpcCallLatencyHistogram: undefined,
-    };
-  }
-
-  const meter = api.metrics.getMeter(INSTRUMENTATION_SCOPE_NAME, INSTRUMENTATION_SCOPE_VERSION);
-
-  cachedPublishCounter = meter.createCounter("amqp.client.messages.published", {
-    description: "Number of messages published to AMQP broker",
-    unit: "{message}",
-  });
-
-  cachedConsumeCounter = meter.createCounter("amqp.worker.messages.consumed", {
-    description: "Number of messages consumed from AMQP broker",
-    unit: "{message}",
-  });
-
-  cachedPublishLatencyHistogram = meter.createHistogram("amqp.client.publish.duration", {
-    description: "Duration of message publish operations",
-    unit: "ms",
-  });
-
-  cachedConsumeLatencyHistogram = meter.createHistogram("amqp.worker.process.duration", {
-    description: "Duration of message processing operations",
-    unit: "ms",
-  });
-
-  cachedLateRpcReplyCounter = meter.createCounter("amqp.client.rpc.late_reply", {
-    description:
-      "RPC replies received after the caller stopped waiting (timeout, cancellation, or unknown correlationId)",
-    unit: "{message}",
-  });
-
-  cachedRpcCallLatencyHistogram = meter.createHistogram("amqp.client.rpc.duration", {
-    description: "Duration of RPC calls, from request publish to validated reply (or failure)",
-    unit: "ms",
-  });
-
-  return {
-    publishCounter: cachedPublishCounter,
-    consumeCounter: cachedConsumeCounter,
-    publishLatencyHistogram: cachedPublishLatencyHistogram,
-    consumeLatencyHistogram: cachedConsumeLatencyHistogram,
-    lateRpcReplyCounter: cachedLateRpcReplyCounter,
-    rpcCallLatencyHistogram: cachedRpcCallLatencyHistogram,
+  const meter = state.api.metrics.getMeter(
+    INSTRUMENTATION_SCOPE_NAME,
+    INSTRUMENTATION_SCOPE_VERSION,
+  );
+  state.instruments = {
+    publishCounter: meter.createCounter("amqp.client.messages.published", {
+      description: "Number of messages published to AMQP broker",
+      unit: "{message}",
+    }),
+    consumeCounter: meter.createCounter("amqp.worker.messages.consumed", {
+      description: "Number of messages consumed from AMQP broker",
+      unit: "{message}",
+    }),
+    publishLatencyHistogram: meter.createHistogram("amqp.client.publish.duration", {
+      description: "Duration of message publish operations",
+      unit: "ms",
+    }),
+    consumeLatencyHistogram: meter.createHistogram("amqp.worker.process.duration", {
+      description: "Duration of message processing operations",
+      unit: "ms",
+    }),
+    lateRpcReplyCounter: meter.createCounter("amqp.client.rpc.late_reply", {
+      description:
+        "RPC replies received after the caller stopped waiting (timeout, cancellation, or unknown correlationId)",
+      unit: "{message}",
+    }),
+    rpcCallLatencyHistogram: meter.createHistogram("amqp.client.rpc.duration", {
+      description: "Duration of RPC calls, from request publish to validated reply (or failure)",
+      unit: "ms",
+    }),
   };
+  return state.instruments;
 }
 
 /**
@@ -246,12 +219,12 @@ function getMeterInstruments(): {
  */
 export const defaultTelemetryProvider: TelemetryProvider = {
   getTracer,
-  getPublishCounter: () => getMeterInstruments().publishCounter,
-  getConsumeCounter: () => getMeterInstruments().consumeCounter,
-  getPublishLatencyHistogram: () => getMeterInstruments().publishLatencyHistogram,
-  getConsumeLatencyHistogram: () => getMeterInstruments().consumeLatencyHistogram,
-  getLateRpcReplyCounter: () => getMeterInstruments().lateRpcReplyCounter,
-  getRpcCallLatencyHistogram: () => getMeterInstruments().rpcCallLatencyHistogram,
+  getPublishCounter: () => getMeterInstruments()?.publishCounter,
+  getConsumeCounter: () => getMeterInstruments()?.consumeCounter,
+  getPublishLatencyHistogram: () => getMeterInstruments()?.publishLatencyHistogram,
+  getConsumeLatencyHistogram: () => getMeterInstruments()?.consumeLatencyHistogram,
+  getLateRpcReplyCounter: () => getMeterInstruments()?.lateRpcReplyCounter,
+  getRpcCallLatencyHistogram: () => getMeterInstruments()?.rpcCallLatencyHistogram,
 };
 
 /**
@@ -283,7 +256,7 @@ export function injectTraceContext(
 ): Record<string, unknown> | undefined {
   return (
     swallowTelemetryThrow(() => {
-      const api = tryLoadOpenTelemetryApi();
+      const api = loadedOtel()?.api;
       if (!api) return headers;
       const carrier: Record<string, unknown> = {};
       api.propagation.inject(api.context.active(), carrier);
@@ -309,7 +282,7 @@ export function runWithTraceContext<T>(
   span: Span | undefined,
   fn: () => T,
 ): T {
-  const api = tryLoadOpenTelemetryApi();
+  const api = loadedOtel()?.api;
   const ctx = swallowTelemetryThrow(() => {
     if (!api) return undefined;
     const parent = headers
@@ -433,7 +406,7 @@ export function endSpanSuccess(span: Span | undefined): void {
   }
 
   swallowTelemetryThrow(() => {
-    const api = tryLoadOpenTelemetryApi();
+    const api = loadedOtel()?.api;
     if (api) {
       span.setStatus({ code: api.SpanStatusCode.OK });
     }
@@ -450,7 +423,7 @@ export function endSpanError(span: Span | undefined, error: Error): void {
   }
 
   swallowTelemetryThrow(() => {
-    const api = tryLoadOpenTelemetryApi();
+    const api = loadedOtel()?.api;
     if (api) {
       span.setStatus({ code: api.SpanStatusCode.ERROR, message: error.message });
       span.recordException(error);
@@ -569,12 +542,5 @@ export function recordLateRpcReply(
  * @internal
  */
 export function _internal_resetTelemetryCache(): void {
-  otelApi = undefined;
-  cachedTracer = undefined;
-  cachedPublishCounter = undefined;
-  cachedConsumeCounter = undefined;
-  cachedPublishLatencyHistogram = undefined;
-  cachedConsumeLatencyHistogram = undefined;
-  cachedLateRpcReplyCounter = undefined;
-  cachedRpcCallLatencyHistogram = undefined;
+  otel = { kind: "unloaded" };
 }
