@@ -237,7 +237,7 @@ describe("invariants: handler-error routing", () => {
   // The copy goes through the default exchange under the WORKER's identity.
   // RabbitMQ routes a copy to every `CC` / `BCC` key (a queue name, on the
   // default exchange) and closes the channel over a `userId` that is not the
-  // publishing connection's — which amqp-connection-manager never reopens.
+  // publishing connection's, again on every redelivery.
   it("INVARIANT: a retry copy carries neither the sender's CC / BCC routing nor its userId", async () => {
     const { client, publish } = mockClient();
     const consumer = {
@@ -268,6 +268,31 @@ describe("invariants: handler-error routing", () => {
       options.userId,
       options.messageId,
     ]).toEqual([false, false, undefined, "m-1"]);
+  });
+
+  // amqplib encodes a headers table into a 64 KiB buffer and throws past it,
+  // inside amqp-connection-manager's publish loop: the copy is never sent and
+  // is reported, 30 seconds later, as a timeout — which requeues the original.
+  it("INVARIANT: headers too large to carry the retry headers dead-letter the message instead of looping", async () => {
+    const { client, publish, nack } = mockClient();
+    const consumer = {
+      queue: defineQueue("orders", { retry: { mode: "ttl-backoff", maxRetries: 3 } }),
+      message,
+    };
+
+    await routeAndSettle(
+      { amqpClient: client as never },
+      new RetryableError("transient"),
+      mockMessage({ "x-big": "a".repeat(65_500) }),
+      "processOrder",
+      consumer,
+    ).get();
+
+    expect(publish).not.toHaveBeenCalled();
+    expect(nack).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ requeue: false }),
+    );
   });
 
   it("INVARIANT: the x-last-error header is bounded (a huge handler error cannot exceed frame_max)", async () => {

@@ -23,6 +23,30 @@ type RetryContext = {
 /** Cap on the `x-last-error` header, in characters (≤ 4 KiB of UTF-8). */
 export const MAX_LAST_ERROR_LENGTH = 1024;
 
+/** amqplib encodes a headers table into a buffer of this size and throws past it. */
+const MAX_ENCODED_HEADERS_BYTES = 65_536;
+
+/**
+ * An upper bound on the AMQP field-table encoding of `value`: a type byte,
+ * then a length prefix and the bytes for strings, buffers and containers, and
+ * at most 8 bytes for anything else. Never under the real size, so headers
+ * that pass fit; ones that barely would have are refused a few bytes early.
+ */
+function encodedSizeUpperBound(value: unknown): number {
+  if (typeof value === "string") return 5 + Buffer.byteLength(value);
+  if (value instanceof Uint8Array) return 5 + value.byteLength;
+  if (Array.isArray(value)) {
+    return value.reduce((size: number, item) => size + encodedSizeUpperBound(item), 5);
+  }
+  if (typeof value === "object" && value !== null) {
+    return Object.entries(value).reduce(
+      (size, [key, item]) => size + 1 + Buffer.byteLength(key) + encodedSizeUpperBound(item),
+      5,
+    );
+  }
+  return 9;
+}
+
 /**
  * What to do with a delivery whose handler failed — decided by
  * {@link decideRetry} without touching the broker, carried out by
@@ -239,6 +263,40 @@ function publishForRetry(
   const firstFailure = headers["x-first-failure-timestamp"];
   const originalRoutingKey = headers["x-original-routing-key"];
 
+  const retryHeaders = {
+    ...headers,
+    "x-retry-count": newRetryCount,
+    // Bounded: headers ride in one AMQP frame, and a handler error
+    // carrying a stack or payload dump could exceed frame_max — a
+    // connection error on every retry, a poison loop.
+    "x-last-error": error.message.slice(0, MAX_LAST_ERROR_LENGTH),
+    // Carried over only when well-formed; a forged or corrupt value is
+    // replaced, never propagated down the retry chain.
+    "x-first-failure-timestamp":
+      typeof firstFailure === "number" && Number.isSafeInteger(firstFailure) && firstFailure > 0
+        ? firstFailure
+        : Date.now(),
+    "x-original-routing-key":
+      typeof originalRoutingKey === "string" ? originalRoutingKey : msg.fields.routingKey,
+  };
+
+  // A copy amqplib cannot encode is never sent: its throw lands in
+  // amqp-connection-manager's publish loop and comes back, `publishTimeoutMs`
+  // later, as a timeout — which requeues the original, forever on a classic
+  // queue. The delivered headers already filled the buffer, so no retry can
+  // ever be published: dead-letter it.
+  if (encodedSizeUpperBound(retryHeaders) > MAX_ENCODED_HEADERS_BYTES) {
+    ctx.logger?.error(
+      "Message headers leave no room for the retry headers; dead-lettering instead of retrying",
+      { queueName, retryCount: newRetryCount, maxHeadersBytes: MAX_ENCODED_HEADERS_BYTES },
+    );
+    return OkAsync({
+      kind: "dead-lettered",
+      error,
+      reason: "headers too large to carry the retry headers",
+    });
+  }
+
   // Publish FIRST; the original is acked (outcome `retried`) only once the
   // broker confirmed the copy.
   //
@@ -251,22 +309,7 @@ function publishForRetry(
     .publish({ exchange, routingKey }, msg.content, {
       ...properties,
       ...(delayMs !== undefined ? { expiration: delayMs.toString() } : {}), // Per-message TTL
-      headers: {
-        ...headers,
-        "x-retry-count": newRetryCount,
-        // Bounded: headers ride in one AMQP frame, and a handler error
-        // carrying a stack or payload dump could exceed frame_max — a
-        // connection error on every retry, a poison loop.
-        "x-last-error": error.message.slice(0, MAX_LAST_ERROR_LENGTH),
-        // Carried over only when well-formed; a forged or corrupt value is
-        // replaced, never propagated down the retry chain.
-        "x-first-failure-timestamp":
-          typeof firstFailure === "number" && Number.isSafeInteger(firstFailure) && firstFailure > 0
-            ? firstFailure
-            : Date.now(),
-        "x-original-routing-key":
-          typeof originalRoutingKey === "string" ? originalRoutingKey : msg.fields.routingKey,
-      },
+      headers: retryHeaders,
     })
     .map((): Outcome => {
       // Publish confirmed by the broker — safe to ack the original now.
