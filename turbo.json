@@ -3,7 +3,6 @@
   "agentGuidance": false,
   "globalDependencies": ["**/.env.*local"],
   "tasks": {
-    "format": {},
     "typecheck": {
       "dependsOn": ["^build"]
     },

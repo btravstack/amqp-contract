@@ -134,7 +134,6 @@ export const it = vitestIt.extend<AmqpTestFixtures>({
    *
    * @param target - The exchange and routing key to publish to
    * @param content - The message payload (will be JSON serialized)
-   * @throws Error if the message cannot be published (e.g., write buffer is full)
    *
    * @example
    * ```typescript
@@ -150,18 +149,9 @@ export const it = vitestIt.extend<AmqpTestFixtures>({
       options?: Options.Publish,
     ): void {
       const { exchange, routingKey } = target;
-      const success = amqpChannel.publish(
-        exchange,
-        routingKey,
-        Buffer.from(JSON.stringify(content)),
-        options,
-      );
-      if (!success) {
-        // oxlint-disable-next-line unthrown/no-throw -- vitest fixture — throwing is how a fixture fails the test
-        throw new Error(
-          `Failed to publish message to exchange "${exchange}" with routing key "${routingKey}"`,
-        );
-      }
+      // `false` is backpressure — the write buffer is full and the message
+      // is queued behind it — not a failure, so it is not treated as one.
+      amqpChannel.publish(exchange, routingKey, Buffer.from(JSON.stringify(content)), options);
     }
     await use(publishMessage);
   },

@@ -8,7 +8,7 @@ No changes in this release.
 
 ### Major Changes
 
-- 9222c06: Adopt unthrown v5 (beta): error combinators and `match`'s `err` handler now take a ts-pattern matcher callback; peer bumped to `^5.0.0-beta.3`.
+- 9222c06: Adopt unthrown v5 (beta): error combinators and `match`'s `err` handler now take a ts-pattern matcher callback; peer bumped to `^5.0.0-beta.3`. _(Written during the beta. As released: the handler key is `errCases` — see the error-model reference — and the peer is a stable `unthrown` 5.x.)_
 - 7f406c6: Pre-3.0 API review: breaking changes taken while the major window is open.
 
   - **`defineHandler` / `defineHandlers` / `defineMiddleware` → `declareHandler` / `declareHandlers` / `declareMiddleware`.** The family convention (shared with temporal-contract) is `define*` for contract authoring and `declare*` for implementation-side APIs, making the contract boundary visible in the name.

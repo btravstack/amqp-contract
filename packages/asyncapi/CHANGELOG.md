@@ -10,7 +10,7 @@
 
 ### Major Changes
 
-- 9222c06: Adopt unthrown v5 (beta): error combinators and `match`'s `err` handler now take a ts-pattern matcher callback; peer bumped to `^5.0.0-beta.3`.
+- 9222c06: Adopt unthrown v5 (beta): error combinators and `match`'s `err` handler now take a ts-pattern matcher callback; peer bumped to `^5.0.0-beta.3`. _(Written during the beta. As released: the handler key is `errCases` — see the error-model reference — and the peer is a stable `unthrown` 5.x.)_
 - cb1a120: **Contract**
 
   - `defineQueueBinding` / `defineExchangeBinding` now throw when a binding on a

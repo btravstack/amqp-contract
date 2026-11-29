@@ -17,7 +17,7 @@
 
 ### Major Changes
 
-- 9222c06: Adopt unthrown v5 (beta): error combinators and `match`'s `err` handler now take a ts-pattern matcher callback; peer bumped to `^5.0.0-beta.3`.
+- 9222c06: Adopt unthrown v5 (beta): error combinators and `match`'s `err` handler now take a ts-pattern matcher callback; peer bumped to `^5.0.0-beta.3`. _(Written during the beta. As released: the handler key is `errCases` — see the error-model reference — and the peer is a stable `unthrown` 5.x.)_
 - 2667b75: `TypedAmqpWorker.create` and `TypedAmqpClient.create` report an unreachable
   broker as a typed `Err` — the new `ConnectionError` — where it used to arrive as
   a `Defect` carrying a `TechnicalError`.
