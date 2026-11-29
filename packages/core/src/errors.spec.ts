@@ -1,7 +1,16 @@
 import { P, match } from "unthrown";
 import { describe, expect, it } from "vitest";
 
-import { ConnectionError, MessageValidationError, RpcError, TechnicalError } from "./errors.js";
+import {
+  ConnectionError,
+  MessageValidationError,
+  RpcError,
+  TechnicalError,
+  isConnectionError,
+  isMessageValidationError,
+  isRpcError,
+  isTechnicalError,
+} from "./errors.js";
 
 describe("amqp-contract error classes", () => {
   it.for([
@@ -37,6 +46,27 @@ describe("amqp-contract error classes", () => {
       "technical",
       "@amqp-contract/MessageValidationError",
       "@amqp-contract/RpcError",
+    ]);
+  });
+});
+
+// The packages ship as ESM and CJS: an error built by the other format's copy
+// of a class has the same `_tag` and is not an `instanceof` this one.
+describe("type guards across module formats", () => {
+  it.for([
+    [TechnicalError.tag, isTechnicalError],
+    [ConnectionError.tag, isConnectionError],
+    [MessageValidationError.tag, isMessageValidationError],
+    [RpcError.tag, isRpcError],
+  ] as const)("recognises %s by its tag, and only an Error", ([tag, guard]) => {
+    class OtherCopy extends Error {
+      readonly _tag = tag;
+    }
+
+    expect([guard(new OtherCopy("x")), guard({ _tag: tag }), guard(new Error("x"))]).toEqual([
+      true,
+      false,
+      false,
     ]);
   });
 });

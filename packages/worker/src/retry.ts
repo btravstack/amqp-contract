@@ -12,7 +12,7 @@ import { type AmqpClient, type Logger, PublishError } from "@amqp-contract/core"
 import type { ConsumeMessage } from "amqplib";
 import { OkAsync, P, type AsyncResult } from "unthrown";
 
-import { NonRetryableError } from "./errors.js";
+import { NonRetryableError, isHandlerError } from "./errors.js";
 import type { Outcome } from "./outcome.js";
 
 type RetryContext = {
@@ -65,6 +65,10 @@ export type RetryAction =
   | { kind: "requeue"; retryCount: number }
   | { kind: "republish"; routingKey: string; retryCount: number; delayMs?: number | undefined };
 
+/** By tag, not `instanceof`: see {@link isHandlerError}. */
+const isNonRetryable = (error: Error): boolean =>
+  isHandlerError(error) && error._tag === NonRetryableError.tag;
+
 /**
  * A delivery's retry counter header, as a count. Headers arrive from the wire:
  * anything but a non-negative safe integer (a string, NaN, a negative, a
@@ -100,7 +104,7 @@ export function decideRetry(
   headers: Record<string, unknown> | undefined,
   rand: () => number = Math.random,
 ): RetryAction {
-  if (error instanceof NonRetryableError) {
+  if (isNonRetryable(error)) {
     return { kind: "dead-letter", reason: "non-retryable error" };
   }
   const config = queue.retry;
@@ -159,7 +163,7 @@ export function handleError(
 ): AsyncResult<Outcome, never> {
   const queue = consumer.queue;
   const action: RetryAction =
-    options?.isRpc && !(error instanceof NonRetryableError)
+    options?.isRpc && !isNonRetryable(error)
       ? { kind: "dead-letter", reason: "RPC requests are not retried" }
       : decideRetry(error, queue, msg.properties.headers);
   const fields = { consumerName, queueName: queue.name };

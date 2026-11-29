@@ -14,7 +14,7 @@ import { OkAsync } from "unthrown";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { NonRetryableError, RetryableError } from "./errors.js";
+import { NonRetryableError, RetryableError, isHandlerError } from "./errors.js";
 import { settle } from "./outcome.js";
 import { decideRetry, handleError, MAX_LAST_ERROR_LENGTH } from "./retry.js";
 
@@ -268,6 +268,35 @@ describe("invariants: handler-error routing", () => {
       options.userId,
       options.messageId,
     ]).toEqual([false, false, undefined, "m-1"]);
+  });
+
+  // The packages ship as ESM and CJS. An app that loads both — a CJS handler
+  // module under an ESM entry point — hands the worker errors built by the
+  // other copy of the class: same `_tag`, not an `instanceof` this one.
+  it("INVARIANT: a NonRetryableError from the package's other module format still goes to the DLQ, never retried", async () => {
+    const { client, publish, nack } = mockClient();
+    const consumer = {
+      queue: defineQueue("orders", { retry: { mode: "ttl-backoff", maxRetries: 3 } }),
+      message,
+    };
+    class OtherCopy extends Error {
+      readonly _tag = NonRetryableError.tag;
+    }
+
+    await routeAndSettle(
+      { amqpClient: client as never },
+      new OtherCopy("permanent") as unknown as NonRetryableError,
+      mockMessage(),
+      "processOrder",
+      consumer,
+    ).get();
+
+    expect(publish).not.toHaveBeenCalled();
+    expect(nack).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ requeue: false }),
+    );
+    expect(isHandlerError(new OtherCopy("permanent"))).toBe(true);
   });
 
   // amqplib encodes a headers table into a 64 KiB buffer and throws past it,

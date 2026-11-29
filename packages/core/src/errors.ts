@@ -179,11 +179,23 @@ export class MessageValidationError extends TaggedError("@amqp-contract/MessageV
 }
 
 /**
+ * Whether `error` is an `Error` carrying `tag` — the question every guard in
+ * this library asks. By tag, not `instanceof`: the packages ship as ESM and
+ * CJS, and an error built by the other format's copy of a class is not an
+ * instance of this one.
+ *
+ * @internal
+ */
+export function hasTag(error: unknown, tag: string): boolean {
+  return error instanceof Error && (error as { _tag?: unknown })._tag === tag;
+}
+
+/**
  * Type guard to check if an error is a {@link TechnicalError} — the cause
  * carried by every infrastructure `Defect` this library produces.
  */
 export function isTechnicalError(error: unknown): error is TechnicalError {
-  return error instanceof TechnicalError;
+  return hasTag(error, TechnicalError.tag);
 }
 
 /**
@@ -191,14 +203,14 @@ export function isTechnicalError(error: unknown): error is TechnicalError {
  * failure of dialing the broker.
  */
 export function isConnectionError(error: unknown): error is ConnectionError {
-  return error instanceof ConnectionError;
+  return hasTag(error, ConnectionError.tag);
 }
 
 /**
  * Type guard to check if an error is a {@link MessageValidationError}.
  */
 export function isMessageValidationError(error: unknown): error is MessageValidationError {
-  return error instanceof MessageValidationError;
+  return hasTag(error, MessageValidationError.tag);
 }
 
 /**
@@ -258,7 +270,7 @@ export class RpcError<TCode extends string = string, TData = unknown> extends Ta
  * (`matcher.with(P.tag("@amqp-contract/RpcError"), …)`).
  */
 export function isRpcError(error: unknown): error is RpcError {
-  return error instanceof RpcError;
+  return hasTag(error, RpcError.tag);
 }
 
 /**
