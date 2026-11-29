@@ -52,6 +52,7 @@ export type {
   WorkerInferConsumerHandler,
   WorkerInferConsumerHandlerEntry,
   WorkerInferConsumerHeaders,
+  WorkerInferConsumerPayload,
   WorkerInferHandlers,
   WorkerHandlerHelpers,
   WorkerInferRpcConsumedMessage,

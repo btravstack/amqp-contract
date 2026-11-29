@@ -259,7 +259,7 @@ export type AmqpClientOptions = ConnectionSource & {
 /**
  * Callback type for consuming messages.
  */
-export type ConsumeCallback = (msg: ConsumeMessage | null) => void | Promise<void>;
+export type ConsumeCallback = (msg: ConsumeMessage) => void | Promise<void>;
 
 /**
  * Publish options for `AmqpClient.publish` / `AmqpClient.sendToQueue`.
@@ -301,6 +301,18 @@ export type AmqpConsumeOptions = Omit<Options.Consume, "prefetch"> & {
    * reads at a call site as its opposite.
    */
   prefetch?: number | "unbounded";
+  /**
+   * What to do with the trace context a delivery's headers carry
+   * (`traceparent`, `baggage`).
+   *
+   * - `"continue"` (default) — the callback runs inside it, so its spans join
+   *   the publisher's trace.
+   * - `"ignore"` — the headers are not read: each delivery starts a new trace
+   *   and inbound baggage is dropped. For queues fed by publishers you do not
+   *   trust, who could otherwise attach your spans to a trace of their
+   *   choosing and push baggage into the calls your handler makes.
+   */
+  traceContext?: "continue" | "ignore";
 };
 
 /**
@@ -459,6 +471,12 @@ export class AmqpClient {
     const defaultSetup = (channel: Channel) => {
       // Deferred a turn so a dropped connection is known to the manager first.
       channel.once("close", () => setImmediate(() => this.onChannelClosed()));
+      // The wrapper re-subscribes a cancelled consumer itself and tells no one.
+      channel.on("cancel", (fields: { consumerTag?: string }) =>
+        this.logger?.warn("Consumer cancelled by the broker (queue deleted?); re-subscribing", {
+          consumerTag: fields?.consumerTag,
+        }),
+      );
       return setupAmqpTopology(channel, this.contract, { mode: options.topology });
     };
 
@@ -865,13 +883,17 @@ export class AmqpClient {
       })().toAsync();
     }
 
+    const { traceContext, ...consumeOptions } = options ?? {};
     return fromPromise(
       this.channelWrapper.consume(
         queue,
         // Each delivery runs inside the trace context its publisher stamped,
-        // so a span the consumer opens is parented on the producer's.
-        (msg) => runWithTraceContext(msg?.properties.headers, undefined, () => callback(msg)),
-        { ...options, prefetch },
+        // so a span the consumer opens is parented on the producer's — unless
+        // the caller does not trust what the publisher stamped.
+        traceContext === "ignore"
+          ? callback
+          : (msg) => runWithTraceContext(msg.properties.headers, undefined, () => callback(msg)),
+        { ...consumeOptions, prefetch },
       ),
       (error: unknown, defect) =>
         defect(new TechnicalError("Failed to start consuming messages", error)),

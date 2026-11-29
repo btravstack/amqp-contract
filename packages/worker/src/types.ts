@@ -74,7 +74,7 @@ type InferRpc<
 /**
  * Infer the payload type for a regular consumer (validated against the message schema).
  */
-type WorkerInferConsumerPayload<
+export type WorkerInferConsumerPayload<
   TContract extends ContractDefinition,
   TName extends InferConsumerNames<TContract>,
 > = ConsumerInferPayloadOutput<InferConsumer<TContract, TName>>;

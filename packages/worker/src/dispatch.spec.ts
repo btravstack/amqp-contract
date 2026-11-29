@@ -17,6 +17,7 @@ import {
   type Context,
   type ContextManager,
   context,
+  propagation,
   ROOT_CONTEXT,
   type Span,
   trace,
@@ -363,6 +364,7 @@ describe("connection, health and topology", () => {
         checkExchange: check,
         checkQueue: check,
         once: vi.fn(),
+        on: vi.fn(),
       };
 
       await setup(channel);
@@ -448,6 +450,76 @@ describe("trace context", () => {
     expect(seen).toBe(consumeSpan);
     await worker.close().get();
   });
+});
+
+describe("trace context from an untrusted publisher", () => {
+  beforeEach(async () => {
+    wrapper().consume.mockClear();
+    _internal_resetTelemetryCache();
+    await _internal_resetConnections();
+  });
+  afterEach(() => {
+    context.disable();
+    propagation.disable();
+  });
+
+  it.for([
+    [undefined, "0af7651916cd43dd8448eb211c80319c"],
+    ["ignore", undefined],
+  ] as const)(
+    "INVARIANT: traceContext %s parents the consume span on %s",
+    async ([traceContext, expectedParent]) => {
+      context.setGlobalContextManager(new AsyncContextManager());
+      propagation.setGlobalPropagator({
+        inject: () => {},
+        extract: (ctx, carrier: Record<string, unknown>) =>
+          trace.setSpan(
+            ctx,
+            trace.wrapSpanContext({
+              traceId: String(carrier["x-trace-id"]),
+              spanId: "b7ad6b7169203331",
+              traceFlags: TraceFlags.SAMPLED,
+            }),
+          ),
+        fields: () => ["x-trace-id"],
+      });
+      let parent: string | undefined = "unset";
+      const worker = await TypedAmqpWorker.create({
+        contract,
+        handlers: { processOrder: () => OkAsync(undefined) },
+        urls: ["amqp://localhost"],
+        ...(traceContext && { defaultConsumerOptions: { traceContext } }),
+        telemetry: {
+          getTracer: () =>
+            ({
+              startSpan: () => {
+                parent = trace.getSpan(context.active())?.spanContext().traceId;
+                return trace.wrapSpanContext({
+                  traceId: "11111111111111111111111111111111",
+                  spanId: "00f067aa0ba902b7",
+                  traceFlags: TraceFlags.SAMPLED,
+                });
+              },
+            }) as never,
+          getPublishCounter: () => undefined,
+          getConsumeCounter: () => undefined,
+          getPublishLatencyHistogram: () => undefined,
+          getConsumeLatencyHistogram: () => undefined,
+          getLateRpcReplyCounter: () => undefined,
+        },
+      }).getOrThrow();
+      const consumeCallback = wrapper().consume.mock.calls[0]?.[1] as (
+        msg: ConsumeMessage,
+      ) => Promise<void>;
+      const message = delivery();
+      message.properties.headers = { "x-trace-id": "0af7651916cd43dd8448eb211c80319c" };
+
+      await consumeCallback(message);
+
+      expect(parent).toBe(expectedParent);
+      await worker.close().get();
+    },
+  );
 });
 
 describe("close() called twice", () => {
