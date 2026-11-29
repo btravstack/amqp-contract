@@ -362,6 +362,7 @@ describe("connection, health and topology", () => {
         bindExchange: declare,
         checkExchange: check,
         checkQueue: check,
+        once: vi.fn(),
       };
 
       await setup(channel);
@@ -446,5 +447,48 @@ describe("trace context", () => {
 
     expect(seen).toBe(consumeSpan);
     await worker.close().get();
+  });
+});
+
+describe("close() called twice", () => {
+  beforeEach(async () => {
+    wrapper().consume.mockClear();
+    wrapper().cancel.mockReset();
+    await _internal_resetConnections();
+  });
+  afterEach(() => {
+    wrapper().cancel.mockImplementation(() => Promise.resolve());
+    vi.restoreAllMocks();
+  });
+
+  // A SIGTERM handler plus a `finally`, say. The second call used to find the
+  // wrapper's consumer already unregistered, skip straight past the cancel,
+  // and close the channel while the broker could still be delivering.
+  it("INVARIANT: neither call closes the channel before the consumers are cancelled", async () => {
+    let cancelOk!: () => void;
+    wrapper().cancel.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          cancelOk = resolve;
+        }),
+    );
+    wrapper().cancel.mockImplementation(() => Promise.resolve());
+    const channelClose = vi.spyOn(wrapper(), "close");
+    const worker = await TypedAmqpWorker.create({
+      contract,
+      handlers: { processOrder: () => OkAsync(undefined) },
+      urls: ["amqp://localhost"],
+    }).getOrThrow();
+
+    const first = worker.close().get();
+    const second = worker.close().get();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(channelClose).not.toHaveBeenCalled();
+
+    cancelOk();
+    await Promise.all([first, second]);
+    expect(channelClose).toHaveBeenCalledTimes(1);
+    expect(wrapper().cancel).toHaveBeenCalledTimes(1);
   });
 });

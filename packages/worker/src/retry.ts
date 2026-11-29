@@ -229,10 +229,15 @@ function publishForRetry(
     error: Error;
   },
 ): AsyncResult<Outcome, never> {
-  const headers = msg.properties.headers;
+  // The copy is published by the WORKER, through the default exchange. Two
+  // things the sender set must not ride along: `CC` / `BCC` route a copy to
+  // every key they list — a queue name, here — and a `userId` that is not
+  // this connection's gets the channel closed (406), for good.
+  const { CC: _cc, BCC: _bcc, ...headers } = msg.properties.headers ?? {};
+  const { userId: _userId, ...properties } = msg.properties;
   const newRetryCount = readCount(headers, "x-retry-count") + 1;
-  const firstFailure = headers?.["x-first-failure-timestamp"];
-  const originalRoutingKey = headers?.["x-original-routing-key"];
+  const firstFailure = headers["x-first-failure-timestamp"];
+  const originalRoutingKey = headers["x-original-routing-key"];
 
   // Publish FIRST; the original is acked (outcome `retried`) only once the
   // broker confirmed the copy.
@@ -244,7 +249,7 @@ function publishForRetry(
   // below for what happens to the original instead.
   return ctx.amqpClient
     .publish({ exchange, routingKey }, msg.content, {
-      ...msg.properties,
+      ...properties,
       ...(delayMs !== undefined ? { expiration: delayMs.toString() } : {}), // Per-message TTL
       headers: {
         ...headers,

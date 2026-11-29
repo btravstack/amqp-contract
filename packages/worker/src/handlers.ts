@@ -109,8 +109,10 @@ export function invalidHandlerNames<TContract extends ContractDefinition>(
   return availableHandlerNames(contract).filter((name) => {
     if (!Object.hasOwn(record, name)) return false; // reported as missing instead
     const entry = record[name];
-    const handler = Array.isArray(entry) ? entry[0] : entry;
-    return typeof handler !== "function";
+    // Only a tuple of exactly two is unwrapped by the worker; any other
+    // array would be stored whole and called as the handler.
+    if (Array.isArray(entry)) return entry.length !== 2 || typeof entry[0] !== "function";
+    return typeof entry !== "function";
   });
 }
 

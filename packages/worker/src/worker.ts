@@ -398,6 +398,16 @@ export class TypedAmqpWorker<TContract extends ContractDefinition> {
   private readonly consumerTags: Set<string> = new Set();
 
   /**
+   * `consuming` → `closing`, one way. Cancelling the consumers is the door,
+   * and every `close()` call goes through the same one — so a second call
+   * (a signal handler plus a `finally`) can neither drain nor close the
+   * channel ahead of the first call's `basic.cancel-ok`.
+   */
+  private lifecycle:
+    | { kind: "consuming" }
+    | { kind: "closing"; consumersCancelled: AsyncResult<void, never> } = { kind: "consuming" };
+
+  /**
    * Messages currently being processed. {@link close} drains this set after
    * cancelling the consumers so in-flight handlers finish (and their acks
    * land) before the channel goes away.
@@ -656,6 +666,24 @@ export class TypedAmqpWorker<TContract extends ContractDefinition> {
    * ```
    */
   close(options?: { drainTimeoutMs?: number | null }): AsyncResult<void, never> {
+    if (this.lifecycle.kind === "consuming") {
+      this.lifecycle = { kind: "closing", consumersCancelled: this.cancelConsumers() };
+    }
+
+    // Each call drains with its own timeout (a later call may shorten the
+    // wait); the channel close behind it is the AmqpClient's, done once.
+    return this.lifecycle.consumersCancelled
+      .flatMap(() =>
+        // Drain AFTER the cancels resolved: `basic.cancel-ok` guarantees no
+        // further deliveries, so the snapshot cannot miss a late arrival.
+        fromSafePromise(this.drainInFlight(options?.drainTimeoutMs)),
+      )
+      .flatMap(() => this.amqpClient.close())
+      .map(() => undefined);
+  }
+
+  /** Cancel every consumer, so the broker stops delivering. */
+  private cancelConsumers(): AsyncResult<void, never> {
     const cancellations = Array.from(this.consumerTags).map((consumerTag) =>
       // Swallow per-consumer cancel failures during close — they are best-effort
       // cleanup and we still want to release the underlying connection. A cancel
@@ -665,18 +693,9 @@ export class TypedAmqpWorker<TContract extends ContractDefinition> {
         return Ok(undefined);
       }),
     );
-
-    return allAsync(cancellations)
-      .tap(() => {
-        this.consumerTags.clear();
-      })
-      .flatMap(() =>
-        // Drain AFTER the cancels resolved: `basic.cancel-ok` guarantees no
-        // further deliveries, so the snapshot cannot miss a late arrival.
-        fromSafePromise(this.drainInFlight(options?.drainTimeoutMs)),
-      )
-      .flatMap(() => this.amqpClient.close())
-      .map(() => undefined);
+    return allAsync(cancellations).map(() => {
+      this.consumerTags.clear();
+    });
   }
 
   /**
